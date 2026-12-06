@@ -152,8 +152,24 @@ The folders are searched like skills: `~/.claude/agents`, `~/.freehold/agents`,
 then `.claude/agents` and `.freehold/agents` from the repo root down. Claude
 Code agent files work. The body is added to the system prompt. Front matter
 can set `name`, `description`, `model` (an id, `opus`/`sonnet`/`haiku`, or
-`inherit`), `effort`, `max_turns`, `max_cost_usd`, `mcp` (`true`, `false`, or a
-list of server names) and `hooks` (`false` to skip them).
+`inherit`), `effort`, `max_turns`, `max_cost_usd`, `mcp` and `hooks`:
+
+```
+---
+name: reviewer
+description: Reviews a diff for bugs
+model: sonnet
+mcp: github, docs   # true (default): all servers · false: none · a list: only these
+hooks: false        # true (default) or false
+---
+```
+
+The `mcp` list can also be written `[github, docs]` or as a YAML list
+(`mcp:` then `- github` lines). A name that isn't in `mcp_servers` gets a
+warning and is skipped. `--no-mcp` and `--no-hooks` win over the definition:
+they turn things off even when it asks for them. `freehold agents` and
+`/agents` show a definition's `mcp`/`hooks` when they aren't the defaults, and
+`/status` shows what the current session actually started and why.
 
 ```
 freehold --agent reviewer                  # interactive, as reviewer
@@ -181,6 +197,14 @@ first message lists the agent definitions. Commands a session runs get
   (`freehold sessions --subagents` shows them). Deleting a session in
   `/resume` deletes its sub-agents too.
 
+Sub-agents get the same extensions as any other run: all configured MCP
+servers and all hooks, unless their definition or `--no-mcp`/`--no-hooks` say
+otherwise. Hooks stay on on purpose. They are often safety guards (a
+`PreToolUse` hook that blocks some commands), and turning them off in children
+by default would let a session get around them by delegating. (A model can
+still pass `--no-hooks` itself; if that matters, have a `PreToolUse` hook
+block it.) To slim down a
+sub-agent, set `mcp:` (and, if you're sure, `hooks: false`) in its definition.
 `--no-hooks` and `--no-mcp` work for any run.
 
 ## Notes

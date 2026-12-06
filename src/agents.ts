@@ -143,6 +143,74 @@ export function agentMcpServers(def: AgentDefinition | undefined, servers: Confi
   return { servers: out, missing };
 }
 
+/**
+ * What a session starts: the definition narrows MCP servers and can turn
+ * hooks off; --no-mcp / --no-hooks turn them off whatever the definition says.
+ * Both default to on, sub-agents included (hooks are often safety guards).
+ */
+export interface ExtensionPlan {
+  /** MCP servers to start. */
+  servers: Config["mcp_servers"];
+  /** Servers the definition names that aren't configured (empty with --no-mcp). */
+  missing: string[];
+  /** false when MCP is off entirely (flag or `mcp: false`). */
+  mcp: boolean;
+  hooks: boolean;
+  /** Why MCP is off or narrowed, for /status ("" when all configured servers start). */
+  mcpWhy: string;
+  /** Why hooks are off ("" when on). */
+  hooksWhy: string;
+}
+
+export function planExtensions(
+  def: AgentDefinition | undefined,
+  config: Pick<Config, "mcp_servers" | "hooks">,
+  flags: { noMcp?: boolean; noHooks?: boolean } = {},
+): ExtensionPlan {
+  const narrowed = agentMcpServers(def, config.mcp_servers ?? {});
+  const mcpOff = flags.noMcp || def?.mcp === false;
+  const hooksOff = flags.noHooks || def?.hooks === false;
+  return {
+    servers: flags.noMcp ? {} : narrowed.servers,
+    missing: flags.noMcp ? [] : narrowed.missing,
+    mcp: !mcpOff,
+    hooks: !hooksOff,
+    mcpWhy: flags.noMcp ? "--no-mcp" : mcpOff ? `agent ${def!.name}: mcp: false` : Array.isArray(def?.mcp) ? `agent ${def!.name}: mcp: ${def!.mcp.join(", ") || "[]"}` : "",
+    hooksWhy: flags.noHooks ? "--no-hooks" : hooksOff ? `agent ${def!.name}: hooks: false` : "",
+  };
+}
+
+export function missingServersText(def: AgentDefinition, missing: string[]): string {
+  return `agent ${def.name} wants MCP servers that aren't configured: ${missing.join(", ")} (see mcp_servers in config.json)`;
+}
+
+/** The definition's mcp/hooks settings when they differ from the defaults, e.g. "mcp: github · hooks: off". */
+export function agentExtensionSummary(def: AgentDefinition): string {
+  const parts: string[] = [];
+  if (def.mcp === false || (Array.isArray(def.mcp) && def.mcp.length === 0)) parts.push("mcp: off");
+  else if (Array.isArray(def.mcp)) parts.push(`mcp: ${def.mcp.join(", ")}`);
+  if (!def.hooks) parts.push("hooks: off");
+  return parts.join(" · ");
+}
+
+/** The /status lines for what this session actually started. */
+export function extensionStatus(
+  plan: ExtensionPlan | undefined,
+  mcpStatus: { name: string; state: string; tools: string[] }[],
+  hooksConfigured: number,
+): { mcp: string; hooks: string } {
+  let mcp: string;
+  const started = mcpStatus.filter((s) => s.state !== "disabled");
+  if (started.length) {
+    const ok = started.filter((s) => s.state === "connected");
+    mcp = `${ok.length}/${started.length} connected: ${started.map((s) => `${s.name}${s.state === "connected" ? ` (${s.tools.length} tools)` : ` (${s.state})`}`).join(", ")}`;
+  } else mcp = plan && !plan.mcp ? "off" : "none started";
+  if (plan?.mcpWhy) mcp += ` (${plan.mcpWhy})`;
+  if (plan?.missing.length) mcp += ` · not configured: ${plan.missing.join(", ")}`;
+  const hooks = plan && !plan.hooks ? `off (${plan.hooksWhy})` : hooksConfigured ? `on (${hooksConfigured} configured)` : "none configured";
+  return { mcp, hooks };
+}
+
 /** The list shown to the model in its first message, so it can start them as sub-agents. */
 export function agentsBlock(defs: AgentDefinition[]): string | null {
   if (!defs.length) return null;
