@@ -1,0 +1,717 @@
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { Box, Static, Text, useApp, useInput, usePaste, useWindowSize } from "ink";
+import { Agent, formatDuration, formatTokens, type AgentEvent, type Meter, type ModelClient } from "../agent.js";
+import { runBash } from "../bash.js";
+import { EFFORTS, type Config, type Effort } from "../config.js";
+import { MODELS } from "../pricing.js";
+import { createSession, listSessions, loadMeta, saveMeta, sessionPaths, type SessionMeta } from "../session.js";
+import * as E from "./editor.js";
+import { History } from "./history.js";
+import { ItemView, ToolGroup } from "./ItemView.js";
+import { lastLines, transcriptToItems, type Item, type ToolCall } from "./items.js";
+import { Picker, type PickerProps } from "./Picker.js";
+
+const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+export const SHORTCUTS = `Keys
+  Enter            send (while working: delivered at the next step)
+  Alt+Enter, Ctrl-J  newline
+  ↑/↓              history (↑ on empty input while working takes back a queued message)
+  Ctrl-R           search history
+  Esc, Ctrl-C      stop the turn (the model keeps its partial text)
+  Esc Esc          clear input
+  Ctrl-O           toggle full output of the running/last command
+  Ctrl-G           edit input in $VISUAL/$EDITOR
+  Alt-P            switch model
+  Ctrl-L           redraw
+  Ctrl-D           quit (press twice while working)
+  ?                this list (on empty input)
+Prefixes
+  /command   see /help       !cmd  run and share output with the model       !!cmd  run without sharing`;
+
+export const HELP = `Commands
+  /model [id]      switch model           /effort [level]   reasoning effort
+  /thinking        toggle thinking text   /context          open the transcript in $EDITOR
+  /status          session, tokens, cost  /resume           pick a past session (Ctrl-A all folders, Ctrl-D delete)
+  /new, /clear     start a new session    /rename <title>   rename the session
+  /copy            copy the last reply    /export [file]    write the conversation as Markdown
+  /diff            git diff --stat        /help             this list
+  /quit, /exit     quit`;
+
+type Status = "idle" | "thinking" | "writing" | "running";
+
+interface RunningTool {
+  id: string;
+  description: string;
+  command: string;
+  start: number;
+  output: string;
+}
+
+function banner(meta: SessionMeta, config: Config, resumed: boolean): Item {
+  return {
+    kind: "banner",
+    text: `freehold · ${config.model} · effort ${config.reasoning_effort}\n${meta.cwd}\n${resumed ? `resumed session ${meta.id}` : `session ${meta.id}`} · ? for shortcuts · /help for commands`,
+  };
+}
+
+function editorCmd(): string {
+  return process.env.VISUAL || process.env.EDITOR || "vi";
+}
+
+function copyToClipboard(text: string): boolean {
+  const cmds: [string, string[]][] =
+    process.platform === "darwin" ? [["pbcopy", []]] : [["wl-copy", []], ["xclip", ["-selection", "clipboard"]], ["xsel", ["-b", "-i"]]];
+  for (const [c, a] of cmds) {
+    const r = spawnSync(c, a, { input: text });
+    if (r.status === 0) return true;
+  }
+  return false;
+}
+
+export interface AppProps {
+  initial: Agent;
+  resumed: boolean;
+  makeClient: () => ModelClient;
+}
+
+export function App({ initial, resumed, makeClient }: AppProps) {
+  const { exit, suspendTerminal } = useApp();
+  const { columns } = useWindowSize();
+  const [agent, setAgent] = useState(initial);
+  const [items, setItems] = useState<Item[]>(() => [
+    banner(initial.meta, initial.config, resumed),
+    ...(resumed ? transcriptToItems(initial.messages) : []),
+  ]);
+  const [staticKey, setStaticKey] = useState(0);
+  const [streaming, setStreaming] = useState("");
+  const [thinking, setThinking] = useState("");
+  const [group, setGroup] = useState<ToolCall[]>([]);
+  const [tool, setTool] = useState<RunningTool | null>(null);
+  const [lastOutput, setLastOutput] = useState<string>("");
+  const [status, setStatus] = useState<Status>("idle");
+  const [turnStart, setTurnStart] = useState(0);
+  const [meter, setMeter] = useState<Meter>(initial.meter());
+  const [ed, setEd] = useState<E.EditorState>(E.empty);
+  const [showFull, setShowFull] = useState(false);
+  const [overlay, setOverlay] = useState<string | null>(null);
+  const [picker, setPicker] = useState<PickerProps<any> | null>(null);
+  const [search, setSearch] = useState<{ query: string; index: number } | null>(null);
+  const [queued, setQueued] = useState<readonly string[]>([]);
+  const [frame, setFrame] = useState(0);
+  const [hint, setHint] = useState<string | null>(null);
+  const history = useRef(new History());
+  const histPos = useRef<number | null>(null);
+  const draft = useRef("");
+  const lastEsc = useRef(0);
+  const lastCtrlD = useRef(0);
+  const groupRef = useRef<ToolCall[]>([]);
+
+  const push = useCallback((...it: Item[]) => setItems((xs) => [...xs, ...it]), []);
+  const notice = useCallback((text: string, level: "info" | "warn" | "error" = "info") => push({ kind: "notice", level, text }), [push]);
+
+  const flushGroup = useCallback(() => {
+    if (groupRef.current.length) {
+      const calls = groupRef.current;
+      groupRef.current = [];
+      setGroup([]);
+      push({ kind: "tools", calls });
+    }
+  }, [push]);
+
+  // Spinner + elapsed clock while working.
+  useEffect(() => {
+    if (status === "idle") return;
+    const t = setInterval(() => setFrame((f) => f + 1), 100);
+    return () => clearInterval(t);
+  }, [status]);
+
+  // Agent events -> UI state.
+  useEffect(() => {
+    const off = agent.on((e: AgentEvent) => {
+      switch (e.type) {
+        case "turn_start":
+          setStatus("thinking");
+          setTurnStart(Date.now());
+          break;
+        case "model_call":
+          setStatus("thinking");
+          break;
+        case "thinking_delta":
+          if (agent.config.show_thinking) setThinking((t) => t + e.text);
+          break;
+        case "text_delta":
+          flushGroup();
+          setStatus("writing");
+          setStreaming((s) => s + e.text);
+          break;
+        case "text_done":
+          setThinking((t) => {
+            if (t.trim()) push({ kind: "thinking", text: t });
+            return "";
+          });
+          setStreaming("");
+          push({ kind: "assistant", text: e.text });
+          break;
+        case "tool_start":
+          setThinking((t) => {
+            if (t.trim()) push({ kind: "thinking", text: t });
+            return "";
+          });
+          setStatus("running");
+          setTool({ id: e.id, description: e.description, command: e.command, start: Date.now(), output: "" });
+          break;
+        case "tool_output":
+          setTool((t) => (t && t.id === e.id ? { ...t, output: t.output + e.chunk } : t));
+          break;
+        case "tool_end": {
+          const r = e.result;
+          const failed = r.exitCode !== 0 || r.timedOut || r.aborted;
+          const st = r.timedOut ? "timed out" : r.aborted ? "interrupted" : `exit ${r.exitCode}`;
+          const call: ToolCall = {
+            id: e.id,
+            description: e.description,
+            command: e.command,
+            exitCode: r.exitCode,
+            failed,
+            status: st,
+            output: r.output,
+          };
+          groupRef.current = [...groupRef.current, call];
+          setGroup(groupRef.current);
+          setLastOutput(`$ ${e.command}\n${r.output}`);
+          setTool(null);
+          setStatus("thinking");
+          break;
+        }
+        case "context_edit":
+          flushGroup();
+          push({ kind: "context_edit", note: e.note });
+          break;
+        case "meter":
+          setMeter(e.meter);
+          setQueued([...agent.queued]);
+          break;
+        case "retry":
+          notice(`connection problem, retrying (${e.attempt}): ${e.error}`, "warn");
+          break;
+        case "notice":
+          flushGroup();
+          notice(e.text, e.level);
+          break;
+        case "turn_end": {
+          flushGroup();
+          setStreaming("");
+          setTool(null);
+          setStatus("idle");
+          setQueued([...agent.queued]);
+          setMeter(agent.meter());
+          if (e.reason === "aborted") notice("stopped", "warn");
+          setTurnStart((start) => {
+            if (agent.config.notify === "bell" && start && Date.now() - start > 30_000) process.stdout.write("\x07");
+            return 0;
+          });
+          break;
+        }
+      }
+    });
+    return () => {
+      off();
+    };
+  }, [agent, push, notice, flushGroup]);
+
+  const redraw = useCallback(() => {
+    process.stdout.write("\x1b[2J\x1b[3J\x1b[H");
+    setStaticKey((k) => k + 1);
+  }, []);
+
+  const switchAgent = useCallback(
+    (next: Agent, isResume: boolean) => {
+      agent.stop();
+      process.stdout.write("\x1b[2J\x1b[3J\x1b[H");
+      setAgent(next);
+      setItems([banner(next.meta, next.config, isResume), ...(isResume ? transcriptToItems(next.messages) : [])]);
+      setStaticKey((k) => k + 1);
+      setMeter(next.meter());
+      setQueued([]);
+      groupRef.current = [];
+      setGroup([]);
+    },
+    [agent],
+  );
+
+  const openInEditor = useCallback(
+    async (file: string) => {
+      await suspendTerminal(async () => {
+        spawnSync(editorCmd(), [file], { stdio: "inherit", shell: process.platform === "win32" });
+      });
+    },
+    [suspendTerminal],
+  );
+
+  const pickModel = useCallback(() => {
+    setPicker({
+      title: "Model",
+      options: MODELS.map((m) => ({ label: m, value: m, hint: m === agent.config.model ? "current" : undefined })),
+      initial: Math.max(0, MODELS.indexOf(agent.config.model)),
+      onSelect: (m: string) => {
+        agent.config.model = m;
+        agent.meta.model = m;
+        saveMeta(agent.meta);
+        setMeter(agent.meter());
+        setPicker(null);
+        notice(`model: ${m}`);
+      },
+      onCancel: () => setPicker(null),
+    });
+  }, [agent, notice]);
+
+  const runSlash = useCallback(
+    async (line: string) => {
+      const [cmd, ...rest] = line.slice(1).split(/\s+/);
+      const arg = rest.join(" ").trim();
+      switch (cmd) {
+        case "help":
+          push({ kind: "notice", level: "info", text: `${HELP}\n\n${SHORTCUTS}` });
+          return;
+        case "model":
+          if (arg) {
+            agent.config.model = arg;
+            agent.meta.model = arg;
+            saveMeta(agent.meta);
+            notice(`model: ${arg}${MODELS.includes(arg) ? "" : " (not in the price table: cost will show as unknown)"}`);
+          } else pickModel();
+          return;
+        case "effort":
+          if (arg) {
+            if (!EFFORTS.includes(arg as Effort)) return notice(`effort must be one of ${EFFORTS.join(", ")}`, "warn");
+            agent.config.reasoning_effort = arg as Effort;
+            return notice(`effort: ${arg}`);
+          }
+          setPicker({
+            title: "Reasoning effort",
+            options: EFFORTS.map((x) => ({ label: x, value: x, hint: x === agent.config.reasoning_effort ? "current" : undefined })),
+            initial: EFFORTS.indexOf(agent.config.reasoning_effort),
+            onSelect: (x: Effort) => {
+              agent.config.reasoning_effort = x;
+              setPicker(null);
+              notice(`effort: ${x}`);
+            },
+            onCancel: () => setPicker(null),
+          });
+          return;
+        case "thinking":
+          agent.config.show_thinking = !agent.config.show_thinking;
+          return notice(`thinking text ${agent.config.show_thinking ? "shown" : "hidden"}`);
+        case "context":
+          if (agent.running) return notice("wait for the turn to finish (or stop it) before editing the context", "warn");
+          agent.save();
+          await openInEditor(agent.paths.transcript);
+          agent.syncFromDisk();
+          setMeter(agent.meter());
+          return;
+        case "status":
+        case "usage": {
+          const m = agent.meter();
+          return notice(
+            [
+              `session  ${agent.meta.id}${agent.meta.title ? ` — ${agent.meta.title}` : ""}`,
+              `folder   ${agent.meta.cwd}`,
+              `model    ${agent.config.model} · effort ${agent.config.reasoning_effort}`,
+              `context  ${formatTokens(m.contextTokens)} tokens · ${agent.messages.length} messages`,
+              `tokens   ${formatTokens(m.inputTokens)} in (${formatTokens(m.cachedTokens)} cached) · ${formatTokens(m.outputTokens)} out`,
+              `cost     ${m.costUsd === null ? "unknown" : `$${m.costUsd.toFixed(4)}`} · active ${formatDuration(m.elapsedMs)}`,
+              `files    ${agent.paths.dir}`,
+            ].join("\n"),
+          );
+        }
+        case "new":
+        case "clear": {
+          const meta = createSession(agent.meta.cwd, agent.config.model);
+          switchAgent(new Agent(meta, { ...agent.config }, makeClient()), false);
+          return;
+        }
+        case "resume": {
+          const build = (all: boolean): PickerProps<string> => ({
+            title: all ? "Resume (all folders)" : `Resume (${agent.meta.cwd})`,
+            options: listSessions(all ? null : agent.meta.cwd)
+              .filter((s) => s.id !== agent.meta.id)
+              .map((s) => ({
+                label: s.title || "(untitled)",
+                value: s.id,
+                hint: `${s.updated.slice(0, 16).replace("T", " ")} · $${s.costUsd.toFixed(2)}${all ? ` · ${s.cwd}` : ""}`,
+              })),
+            onSelect: (id: string) => {
+              setPicker(null);
+              const meta = loadMeta(id);
+              if (!meta) return notice(`session ${id} not found`, "error");
+              switchAgent(new Agent(meta, { ...agent.config, model: meta.model || agent.config.model }, makeClient()), true);
+            },
+            onCancel: () => setPicker(null),
+            onKey: (input, _ctrl, id) => {
+              if (input === "a") {
+                setPicker(build(!all));
+                return true;
+              }
+              if (input === "d") {
+                const trash = path.join(path.dirname(path.dirname(sessionPaths(id).dir)), "trash");
+                fs.mkdirSync(trash, { recursive: true });
+                fs.renameSync(sessionPaths(id).dir, path.join(trash, id));
+                setPicker(build(all));
+                return true;
+              }
+              return false;
+            },
+            footer: "↑/↓ · type to filter · Enter resume · Ctrl-A all folders · Ctrl-D delete · Esc",
+          });
+          setPicker(build(false));
+          return;
+        }
+        case "rename":
+          if (!arg) return notice("usage: /rename <title>", "warn");
+          agent.meta.title = arg;
+          saveMeta(agent.meta);
+          return notice(`renamed: ${arg}`);
+        case "copy": {
+          const last = [...items].reverse().find((i) => i.kind === "assistant");
+          if (!last || last.kind !== "assistant") return notice("nothing to copy yet", "warn");
+          return copyToClipboard(last.text) ? notice("copied the last reply") : notice("no clipboard tool found", "warn");
+        }
+        case "export": {
+          const file = path.resolve(agent.meta.cwd, arg || `freehold-${agent.meta.id}.md`);
+          const md = items
+            .map((i) => {
+              if (i.kind === "user") return `## User\n\n${i.text}\n`;
+              if (i.kind === "assistant") return `## Assistant\n\n${i.text}\n`;
+              if (i.kind === "tools")
+                return i.calls.map((c) => `- \`${c.description}\`${c.failed ? ` (${c.status})` : ""}\n\n  \`\`\`sh\n  ${c.command}\n  \`\`\``).join("\n") + "\n";
+              return "";
+            })
+            .filter(Boolean)
+            .join("\n");
+          fs.writeFileSync(file, `# ${agent.meta.title || agent.meta.id}\n\n${md}`);
+          return notice(`exported to ${file}`);
+        }
+        case "diff": {
+          const r = await runBash(arg ? `git diff --stat -- ${JSON.stringify(arg)} && git diff -- ${JSON.stringify(arg)}` : "git diff --stat", {
+            cwd: agent.meta.cwd,
+            timeoutS: 30,
+          });
+          return push({ kind: "shell", command: "git diff", output: r.output || "(no changes)", shared: false, exitCode: r.exitCode });
+        }
+        case "quit":
+        case "exit":
+          agent.stop();
+          exit();
+          return;
+        default:
+          notice(`unknown command /${cmd} (not sent to the model) — /help lists commands`, "warn");
+      }
+    },
+    [agent, items, push, notice, pickModel, openInEditor, switchAgent, makeClient, exit],
+  );
+
+  const submit = useCallback(async () => {
+    const text = ed.text.trim();
+    if (!text) return;
+    history.current.add(ed.text);
+    histPos.current = null;
+    setEd(E.empty);
+    setHint(null);
+    if (text.startsWith("/")) return runSlash(text);
+    if (text.startsWith("!")) {
+      const shared = !text.startsWith("!!");
+      const command = text.slice(shared ? 1 : 2).trim();
+      if (!command) return;
+      const r = await runBash(command, { cwd: agent.meta.cwd, timeoutS: agent.config.bash_timeout_s });
+      push({ kind: "shell", command, output: r.output, shared, exitCode: r.exitCode });
+      if (shared) {
+        agent.shareContext(`The user ran \`${command}\` (exit ${r.exitCode}):\n<output>\n${lastLines(r.output, 400)}\n</output>`);
+        setQueued([...agent.queued]);
+      }
+      return;
+    }
+    push({ kind: "user", text, queued: agent.running });
+    agent.send(text);
+    setQueued([...agent.queued]);
+  }, [ed, agent, push, runSlash]);
+
+  usePaste(
+    (text) => {
+      setEd((s) => E.insert(s, text.replace(/\r\n?/g, "\n")));
+    },
+    { isActive: !picker },
+  );
+
+  useInput(
+    (input, key) => {
+      // History search mode (Ctrl-R).
+      if (search) {
+        if (key.escape || (key.ctrl && input === "g") || (key.ctrl && input === "c")) return setSearch(null);
+        if (key.return) {
+          const hit = history.current.items[search.index];
+          if (hit !== undefined) setEd(E.fromText(hit));
+          return setSearch(null);
+        }
+        if (key.ctrl && input === "r") {
+          const i = history.current.search(search.query, search.index);
+          return setSearch({ ...search, index: i === -1 ? search.index : i });
+        }
+        if (key.backspace || key.delete) {
+          const q = search.query.slice(0, -1);
+          return setSearch({ query: q, index: history.current.search(q) });
+        }
+        if (input && !key.ctrl && !key.meta) {
+          const q = search.query + input;
+          return setSearch({ query: q, index: history.current.search(q) });
+        }
+        return;
+      }
+
+      if (overlay && (key.escape || key.return || input === "q")) return setOverlay(null);
+
+      // Stop / clear / quit.
+      if (key.ctrl && input === "c") {
+        if (agent.running) return agent.stop();
+        if (ed.text) return setEd(E.empty);
+        return setHint("Press Ctrl-D to quit");
+      }
+      if (key.escape) {
+        const now = Date.now();
+        if (agent.running) {
+          agent.stop();
+        } else if (now - lastEsc.current < 600) {
+          setEd(E.empty);
+        }
+        lastEsc.current = now;
+        return;
+      }
+      if (key.ctrl && input === "d") {
+        if (ed.text) return setEd(E.del);
+        const now = Date.now();
+        if (agent.running && now - lastCtrlD.current > 1500) {
+          lastCtrlD.current = now;
+          return setHint("Ctrl-D again to stop and quit");
+        }
+        agent.stop();
+        exit();
+        return;
+      }
+
+      // Submit / newline.
+      if (key.return && key.meta) return setEd((s) => E.insert(s, "\n"));
+      if (input === "\n" || (key.ctrl && input === "j")) return setEd((s) => E.insert(s, "\n"));
+      if (key.return) return void submit();
+
+      // Global shortcuts.
+      if (key.ctrl && input === "l") return redraw();
+      if (key.ctrl && input === "o") return setShowFull((v) => !v);
+      if (key.ctrl && input === "r") return setSearch({ query: "", index: history.current.items.length - 1 });
+      if (key.meta && input === "p") return pickModel();
+      if (key.ctrl && input === "g") {
+        const tmp = path.join(os.tmpdir(), `freehold-input-${process.pid}.md`);
+        fs.writeFileSync(tmp, ed.text);
+        void openInEditor(tmp).then(() => {
+          try {
+            setEd(E.fromText(fs.readFileSync(tmp, "utf8").replace(/\n$/, "")));
+          } catch {
+            // editor wrote nothing
+          }
+        });
+        return;
+      }
+      if (input === "?" && !ed.text) return setOverlay(SHORTCUTS);
+
+      // History / queued message.
+      if (key.upArrow) {
+        if (!ed.text && agent.running) {
+          const q = agent.unqueue();
+          if (q !== null) {
+            setQueued([...agent.queued]);
+            setItems((xs) => {
+              const i = [...xs].reverse().findIndex((x) => x.kind === "user" && x.queued && x.text === q);
+              if (i === -1) return xs;
+              const idx = xs.length - 1 - i;
+              return [...xs.slice(0, idx), { kind: "notice", level: "info", text: `took back: ${q}` }, ...xs.slice(idx + 1)];
+            });
+            return setEd(E.fromText(q));
+          }
+        }
+        if (!E.onFirstLine(ed)) return setEd((s) => E.vertical(s, -1));
+        const h = history.current.items;
+        if (h.length === 0) return;
+        if (histPos.current === null) {
+          draft.current = ed.text;
+          histPos.current = h.length;
+        }
+        histPos.current = Math.max(0, histPos.current - 1);
+        return setEd(E.fromText(h[histPos.current]!));
+      }
+      if (key.downArrow) {
+        if (!E.onLastLine(ed)) return setEd((s) => E.vertical(s, 1));
+        if (histPos.current === null) return;
+        const h = history.current.items;
+        histPos.current += 1;
+        if (histPos.current >= h.length) {
+          histPos.current = null;
+          return setEd(E.fromText(draft.current));
+        }
+        return setEd(E.fromText(h[histPos.current]!));
+      }
+
+      // Editing.
+      if (key.leftArrow) return setEd(key.meta || key.ctrl ? E.wordLeft : E.left);
+      if (key.rightArrow) return setEd(key.meta || key.ctrl ? E.wordRight : E.right);
+      if (key.home || (key.ctrl && input === "a")) return setEd(E.home);
+      if (key.end || (key.ctrl && input === "e")) return setEd(E.end);
+      if (key.ctrl && input === "b") return setEd(E.left);
+      if (key.ctrl && input === "f") return setEd(E.right);
+      if (key.ctrl && input === "u") return setEd(E.killLineBack);
+      if (key.ctrl && input === "k") return setEd(E.killLineFwd);
+      if ((key.ctrl && input === "w") || (key.meta && (key.backspace || key.delete))) return setEd(E.killWordBack);
+      if (key.meta && input === "b") return setEd(E.wordLeft);
+      if (key.meta && input === "f") return setEd(E.wordRight);
+      // Most terminals send DEL (0x7f) for Backspace, which Ink reports as delete.
+      if (key.backspace || key.delete) return setEd(E.backspace);
+      if (key.tab) return setEd((s) => E.insert(s, "  "));
+      if (input && !key.ctrl && !key.meta) {
+        setHint(null);
+        // A multi-character chunk is unbracketed paste: keep its line breaks
+        // as newlines rather than submitting.
+        setEd((s) => E.insert(s, input.replace(/\r\n?/g, "\n")));
+      }
+    },
+    { isActive: !picker },
+  );
+
+  // ---- render -----------------------------------------------------------
+
+  const spin = SPINNER[frame % SPINNER.length];
+  const elapsed = turnStart ? formatDuration(Date.now() - turnStart) : "";
+  let statusLine: React.ReactNode = null;
+  if (status !== "idle") {
+    const runningTool = status === "running" && tool;
+    const label = runningTool
+      ? tool.description
+      : status === "writing"
+          ? "Writing"
+          : status === "thinking" && group.length
+            ? "Working"
+            : "Thinking";
+    statusLine = (
+      <Text>
+        <Text color="magenta">{spin} </Text>
+        <Text>{label}</Text>
+        <Text dimColor>{`  ${runningTool ? formatDuration(Date.now() - tool.start) : elapsed} · Esc to stop`}</Text>
+      </Text>
+    );
+  }
+
+  const liveOutput = tool ? `$ ${tool.command}\n${tool.output}` : lastOutput;
+  const width = Math.max(20, (columns ?? 80) - 2);
+  const prompt = renderEditor(ed, search ? null : ed.cursor);
+  const m = meter;
+  const ctxPct = m.contextTokens ? ` (${((m.contextTokens / 1_000_000) * 100).toFixed(1)}%)` : "";
+
+  return (
+    <Box flexDirection="column">
+      <Static key={staticKey} items={items}>
+        {(item, i) => (
+          <Box key={i} width={width}>
+            <ItemView item={item} />
+          </Box>
+        )}
+      </Static>
+
+      {group.length > 0 ? <ToolGroup calls={group} live /> : null}
+      {thinking.trim() ? (
+        <Box paddingLeft={2} marginTop={1}>
+          <Text dimColor italic>
+            {lastLines(thinking, 6)}
+          </Text>
+        </Box>
+      ) : null}
+      {streaming ? (
+        <Box marginTop={1}>
+          <Text color="magenta">{"◆ "}</Text>
+          <Text>{streaming}</Text>
+        </Box>
+      ) : null}
+      {showFull && liveOutput ? (
+        <Box flexDirection="column" borderStyle="single" borderColor="gray" paddingX={1} marginTop={1}>
+          <Text dimColor>{"output (Ctrl-O to hide)"}</Text>
+          <Text>{lastLines(liveOutput, 30)}</Text>
+        </Box>
+      ) : null}
+      {queued.length > 0 ? <Text dimColor>{`  ${queued.length} message${queued.length === 1 ? "" : "s"} queued for the next step (↑ to take back)`}</Text> : null}
+
+      <Box marginTop={1}>{statusLine}</Box>
+      {overlay ? (
+        <Box borderStyle="round" borderColor="gray" paddingX={1} flexDirection="column">
+          <Text>{overlay}</Text>
+          <Text dimColor>Esc to close</Text>
+        </Box>
+      ) : null}
+      {picker ? (
+        <Picker {...picker} />
+      ) : (
+        <Box borderStyle="round" borderColor={agent.running ? "magenta" : "gray"} paddingX={1} flexDirection="column">
+          {search ? (
+            <Text>
+              <Text color="yellow">{`(history search) '${search.query}': `}</Text>
+              {history.current.items[search.index] ?? <Text dimColor>no match</Text>}
+            </Text>
+          ) : (
+            prompt
+          )}
+        </Box>
+      )}
+      <Box justifyContent="space-between" width={width}>
+        <Text dimColor>
+          {`${m.model} · ${agent.config.reasoning_effort} · ctx ${formatTokens(m.contextTokens)}${ctxPct} · ${m.costUsd === null ? "cost ?" : `$${m.costUsd.toFixed(3)}`}`}
+        </Text>
+        <Text dimColor>{hint ?? "? shortcuts"}</Text>
+      </Box>
+    </Box>
+  );
+}
+
+/** Draw the input with an inverse-video cursor. */
+function renderEditor(s: E.EditorState, cursor: number | null): React.ReactNode {
+  const placeholder = !s.text;
+  const text = s.text;
+  const lines = text.split("\n");
+  let offset = 0;
+  return (
+    <Box flexDirection="column">
+      {lines.map((line, li) => {
+        const start = offset;
+        offset += line.length + 1;
+        const pre = li === 0 ? "› " : "  ";
+        if (cursor === null || cursor < start || cursor > start + line.length) {
+          return (
+            <Text key={li}>
+              <Text color="cyan">{pre}</Text>
+              {line}
+            </Text>
+          );
+        }
+        const c = cursor - start;
+        const at = line[c] ?? " ";
+        return (
+          <Text key={li}>
+            <Text color="cyan">{pre}</Text>
+            {line.slice(0, c)}
+            <Text inverse>{at}</Text>
+            {line.slice(c + 1)}
+            {placeholder ? <Text dimColor>{"Ask for a change, / for commands, ! to run a shell command"}</Text> : null}
+          </Text>
+        );
+      })}
+    </Box>
+  );
+}

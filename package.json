@@ -1,0 +1,33 @@
+{
+  "name": "freehold",
+  "version": "0.1.0",
+  "description": "A FreeHand-style terminal coding agent TUI built on Ink",
+  "scripts": {
+    "dev": "tsx src/cli.tsx",
+    "build": "tsc -p .",
+    "start": "node dist/cli.js",
+    "typecheck": "tsc -p . --noEmit",
+    "test": "tsx --test test/*.test.ts",
+    "demo": "tsx test/demo-launch.tsx"
+  },
+  "license": "MIT",
+  "type": "module",
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.17.0",
+    "ink": "^8.0.0",
+    "react": "^19.3.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@types/react": "^19.3.3",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2"
+  },
+  "bin": {
+    "freehold": "dist/cli.js"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
