@@ -463,7 +463,8 @@ export function App({ initial, resumed, makeClient, ext = {} }: AppProps) {
           const nameWidth = Math.min(24, Math.max(...st.map((s) => s.name.length)));
           const lines = st.map((s) => mcpStatusLine(s, { nameWidth, frame: 0, now: Date.now(), timeoutMs: 0, color: false }).trimStart());
           for (const s of st) if (s.state === "connected" && s.tools.length) lines.push(`${s.name}: ${s.tools.join(", ")}`);
-          return notice(lines.join("\n"), st.some((s) => s.state === "failed") ? "warn" : "info");
+          for (const s of st) for (const w of s.warnings ?? []) lines.push(`⚠ ${s.name}: ${w}`);
+          return notice(lines.join("\n"), st.some((s) => s.state === "failed" || s.warnings?.length) ? "warn" : "info");
         }
         case "agents": {
           const defs = discoverAgents(agent.meta.cwd, gitRoot(agent.meta.cwd));

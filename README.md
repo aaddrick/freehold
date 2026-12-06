@@ -90,7 +90,15 @@ its tool count or ✗ with the reason, which includes the last thing the server
 printed to stderr). Each server gets 20 s. `Ctrl-C` quits while you wait.
 Failures are repeated at the top of the session. Their tools
 are offered to the model as `mcp__<server>__<tool>` next to `bash`, and the
-tool list then stays fixed for the session so the prompt cache stays warm. A
+tool list then stays fixed for the session so the prompt cache stays warm.
+Names are cut to `[a-zA-Z0-9_-]` and 64 characters. When that changes a name,
+or two tools would end up with the same one, an 8-character hash of the
+original server and tool name is added (`mcp__docs__search_v2_1a2b3c4d`), so
+names stay unique and stay the same from run to run. A tool whose input
+schema can't be used (it must be a JSON object with `type: "object"`; a missing
+`type` is filled in) is skipped with a warning shown at startup and in `/mcp`,
+and the server's other tools still work. Tool descriptions are capped at 4000
+characters. A
 server that fails to start is reported and skipped. Stdio servers' stderr goes
 to `~/.freehold/mcp-logs/<server>.log`. `type` is `stdio` (default with
 `command`), `http` (streamable HTTP, default with `url`), or `sse`. `${VAR}` in

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type Anthropic from "@anthropic-ai/sdk";
@@ -6,6 +7,7 @@ import { getDefaultEnvironment, StdioClientTransport } from "@modelcontextprotoc
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
+import { z } from "zod";
 import { homeDir, type McpServerConfig } from "./config.js";
 
 type Tool = Anthropic.Beta.Messages.BetaTool;
@@ -21,12 +23,24 @@ export interface McpServerStatus {
   ms: number;
   /** Where a stdio server's stderr goes. */
   log?: string;
+  /** Problems that didn't stop the server, e.g. tools skipped for an unusable input schema. */
+  warnings?: string[];
+}
+
+interface McpTool {
+  /** The tool's name on its server. */
+  name: string;
+  /** The name the model sees (unique across all servers). */
+  apiName: string;
+  description?: string;
+  inputSchema: Tool["input_schema"];
 }
 
 interface Connected {
   name: string;
   client: Client;
-  tools: { name: string; description?: string; inputSchema: Record<string, unknown> }[];
+  tools: McpTool[];
+  status: McpServerStatus;
 }
 
 export interface McpCallResult {
@@ -38,12 +52,74 @@ export interface McpCallResult {
 
 const SEP = "__";
 /** Tool names the API accepts: ^[a-zA-Z0-9_-]{1,128}$ (64 for some models). */
+const MAX_NAME = 64;
+/** Cap on the description we send per tool (prefix included). */
+const MAX_DESCRIPTION = 4000;
 function sanitize(s: string): string {
   return s.replace(/[^a-zA-Z0-9_-]/g, "_");
 }
-export function mcpToolName(server: string, tool: string): string {
-  return `mcp${SEP}${sanitize(server)}${SEP}${sanitize(tool)}`.slice(0, 64);
+/** Short stable id for a server/tool pair, so it's the same on every start. */
+function shortHash(server: string, tool: string): string {
+  return createHash("sha256").update(`${server}\0${tool}`).digest("hex").slice(0, 8);
 }
+function hashedName(server: string, tool: string): string {
+  const suffix = `_${shortHash(server, tool)}`;
+  return `mcp${SEP}${sanitize(server)}${SEP}${sanitize(tool)}`.slice(0, MAX_NAME - suffix.length) + suffix;
+}
+/**
+ * The API name for an MCP tool: `mcp__<server>__<tool>`. When sanitizing or
+ * truncating loses information (so two tools could end up with the same
+ * name), a hash of the original server and tool names is appended. The name
+ * depends only on the pair, so it stays the same across restarts. The manager
+ * also hashes names that still collide (e.g. server "a__b" + tool "c" vs
+ * server "a" + tool "b__c").
+ */
+export function mcpToolName(server: string, tool: string): string {
+  const plain = `mcp${SEP}${sanitize(server)}${SEP}${sanitize(tool)}`;
+  const lossless = plain.length <= MAX_NAME && sanitize(server) === server && sanitize(tool) === tool && tool.length > 0;
+  return lossless ? plain : hashedName(server, tool);
+}
+
+/**
+ * Makes an MCP tool's inputSchema acceptable as a Messages API input_schema:
+ * a JSON object with top-level `type: "object"` (filled in when missing),
+ * `properties` an object and `required` a list of strings when present
+ * (BetaTool.InputSchema in the SDK; MCP's own Tool type says the same).
+ * Returns a reason instead when it can't be fixed.
+ */
+export function normalizeInputSchema(raw: unknown): { schema: Tool["input_schema"] } | { error: string } {
+  if (raw === undefined || raw === null) return { schema: { type: "object", properties: {} } };
+  let s: unknown;
+  try {
+    const json = JSON.stringify(raw);
+    if (json === undefined) return { error: "input schema is not JSON" };
+    s = JSON.parse(json);
+  } catch (err) {
+    return { error: `input schema is not JSON (${err instanceof Error ? err.message : String(err)})` };
+  }
+  if (!isPlainObject(s)) return { error: `input schema is ${Array.isArray(s) ? "an array" : typeof s}, not a JSON object` };
+  const out: Record<string, unknown> = { ...s };
+  const type = out.type;
+  if (type === undefined || (Array.isArray(type) && type.includes("object"))) out.type = "object";
+  else if (type !== "object") return { error: `input schema has type ${JSON.stringify(type)}, not "object"` };
+  if (out.properties === null) delete out.properties;
+  else if (out.properties !== undefined && !isPlainObject(out.properties)) return { error: "input schema \"properties\" is not an object" };
+  if (out.required === null) delete out.required;
+  else if (out.required !== undefined && !(Array.isArray(out.required) && out.required.every((r) => typeof r === "string"))) {
+    return { error: "input schema \"required\" is not a list of strings" };
+  }
+  return { schema: out as Tool["input_schema"] };
+}
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+/**
+ * tools/list result, checked loosely: the SDK's listTools() rejects the whole
+ * page when one tool's schema is off, so tools are checked one at a time here.
+ */
+const LooseListToolsResult = z.looseObject({ tools: z.array(z.unknown()), nextCursor: z.unknown().optional() });
 
 /**
  * Connects to the configured MCP servers once, at startup, and keeps the tool
@@ -94,17 +170,47 @@ export class McpManager {
           const transport = this.transport(name, cfg, opts.cwd);
           await withTimeout(client.connect(transport, { timeout }), timeout, `no response after ${Math.round(timeout / 1000)}s`);
           report({ name, state: "listing", tools: [], ms: Date.now() - start, log });
-          const tools: Connected["tools"] = [];
+          const tools: McpTool[] = [];
+          const warnings: string[] = [];
+          const seen = new Set<string>();
+          const cursors = new Set<string>();
+          let listed = 0;
           let cursor: string | undefined;
           do {
-            const page = await client.listTools(cursor ? { cursor } : undefined, { timeout });
-            for (const t of page.tools) tools.push({ name: t.name, description: t.description, inputSchema: t.inputSchema as Record<string, unknown> });
-            cursor = page.nextCursor;
+            const page = await client.request({ method: "tools/list", params: cursor ? { cursor } : undefined }, LooseListToolsResult, { timeout });
+            for (const t of page.tools) {
+              listed++;
+              if (!isPlainObject(t) || typeof t.name !== "string" || !t.name) {
+                warnings.push(`skipped tool #${listed}: no name`);
+                continue;
+              }
+              if (seen.has(t.name)) {
+                warnings.push(`skipped tool "${t.name}": listed twice`);
+                continue;
+              }
+              const norm = normalizeInputSchema(t.inputSchema);
+              if ("error" in norm) {
+                warnings.push(`skipped tool "${t.name}": ${norm.error}`);
+                continue;
+              }
+              seen.add(t.name);
+              tools.push({
+                name: t.name,
+                apiName: mcpToolName(name, t.name),
+                description: typeof t.description === "string" ? t.description : undefined,
+                inputSchema: norm.schema,
+              });
+            }
+            cursor = typeof page.nextCursor === "string" && page.nextCursor ? page.nextCursor : undefined;
+            if (cursor && cursors.has(cursor)) {
+              warnings.push("tool list pagination repeated a cursor; stopped listing");
+              cursor = undefined;
+            }
+            if (cursor) cursors.add(cursor);
           } while (cursor);
-          const server: Connected = { name, client, tools };
-          this.servers.push(server);
-          for (const t of tools) this.byToolName.set(mcpToolName(name, t.name), { server, tool: t.name });
           const st: McpServerStatus = { name, state: "connected", tools: tools.map((t) => t.name), ms: Date.now() - start, log };
+          if (warnings.length) st.warnings = warnings;
+          this.servers.push({ name, client, tools, status: st });
           this.status.push(st);
           report(st);
         } catch (err) {
@@ -122,7 +228,32 @@ export class McpManager {
     );
     this.status.sort((a, b) => a.name.localeCompare(b.name));
     this.servers.sort((a, b) => a.name.localeCompare(b.name));
+    this.assignNames();
     return this.status;
+  }
+
+  /**
+   * Gives every tool a unique API name and builds the dispatch map. Names that
+   * still clash after mcpToolName() get the hashed form; a clash that survives
+   * that too (a hash collision) drops the later tool with a warning, because
+   * duplicate names make the API reject every request.
+   */
+  private assignNames(): void {
+    const count = new Map<string, number>();
+    for (const s of this.servers) for (const t of s.tools) count.set(t.apiName, (count.get(t.apiName) ?? 0) + 1);
+    this.byToolName.clear();
+    for (const s of this.servers) {
+      s.tools = s.tools.filter((t) => {
+        if (count.get(t.apiName)! > 1) t.apiName = hashedName(s.name, t.name);
+        if (this.byToolName.has(t.apiName)) {
+          (s.status.warnings ??= []).push(`skipped tool "${t.name}": its name ${t.apiName} is already taken`);
+          return false;
+        }
+        this.byToolName.set(t.apiName, { server: s, tool: t.name });
+        return true;
+      });
+      s.status.tools = s.tools.map((t) => t.name);
+    }
   }
 
   private transport(name: string, cfg: McpServerConfig, cwd: string): Transport {
@@ -161,9 +292,9 @@ export class McpManager {
   tools(): Tool[] {
     return this.servers.flatMap((s) =>
       s.tools.map((t) => ({
-        name: mcpToolName(s.name, t.name),
-        description: `[MCP server "${s.name}", tool "${t.name}"] ${t.description ?? ""}`.trim().slice(0, 4000),
-        input_schema: { type: "object", ...t.inputSchema } as Tool["input_schema"],
+        name: t.apiName,
+        description: capDescription(`[MCP server "${s.name}", tool "${t.name}"] ${t.description ?? ""}`.trim()),
+        input_schema: t.inputSchema,
       })),
     );
   }
@@ -193,6 +324,10 @@ export class McpManager {
     this.servers = [];
     this.byToolName.clear();
   }
+}
+
+function capDescription(d: string): string {
+  return d.length <= MAX_DESCRIPTION ? d : `${d.slice(0, MAX_DESCRIPTION - 15)}… (truncated)`;
 }
 
 /** MCP CallToolResult -> tool_result content the Messages API accepts. */
