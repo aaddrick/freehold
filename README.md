@@ -105,17 +105,25 @@ has none), then sent with the first message.
 }
 ```
 
-Servers start once, when freehold starts (`--no-mcp` skips them). While they
-come up you see a live line per server (starting, listing tools, then ✓ with
-its tool count or ✗ with the reason, which includes the last thing the server
-printed to stderr). Each server gets 20 s. `Ctrl-C` quits while you wait.
-Failures are repeated at the top of the session. Their tools
-are offered to the model as `mcp__<server>__<tool>` next to `bash`, and the
-tool list then stays fixed for the session so the prompt cache stays warm.
+Servers start once, when freehold starts (`--no-mcp` skips them). Each one
+gets 20 s; a failure's reason includes the last thing the server printed to
+stderr. In the TUI they connect in the background: the session opens at once,
+a line under the footer shows progress (`MCP 1/2 · slow starting… 3.1s`), and
+`/mcp` has the per-server details. When all have settled you get a summary
+(with any failures and warnings) in the scrollback. You can type right away.
+Your first message waits for servers still starting ("Waiting for MCP servers:
+…"); `Esc`/`Ctrl-C` skips them, and they're left out of the session. This
+applies to resumed sessions too. Headless runs (`-p`) wait for all servers
+before starting, with a live line per server on stderr. Their tools are
+offered to the model as `mcp__<server>__<tool>` next to `bash`. The tool list
+is fixed at the first model call and then stays fixed for the session so the
+prompt cache stays warm: a server that connects later is not added (`/mcp`
+says so).
 Names are cut to `[a-zA-Z0-9_-]` and 64 characters. When that changes a name,
-or two tools would end up with the same one, an 8-character hash of the
-original server and tool name is added (`mcp__docs__search_v2_1a2b3c4d`), so
-names stay unique and stay the same from run to run. A tool whose input
+or two tools in the session would end up with the same one, an 8-character
+hash of the original server and tool name is added
+(`mcp__docs__search_v2_1a2b3c4d`), so names stay unique and stay the same from
+run to run with the same servers. A tool whose input
 schema can't be used (it must be a JSON object with `type: "object"`; a missing
 `type` is filled in) is skipped with a warning shown at startup and in `/mcp`,
 and the server's other tools still work. The API rejects `allOf`/`anyOf`/`oneOf`

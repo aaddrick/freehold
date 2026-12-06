@@ -15,7 +15,7 @@ type ToolResultContent = Exclude<Anthropic.Beta.Messages.BetaToolResultBlockPara
 
 export interface McpServerStatus {
   name: string;
-  /** "connecting" and "listing" are in-progress phases, seen only through onProgress. */
+  /** "connecting" and "listing" are in-progress phases. */
   state: "connecting" | "listing" | "connected" | "failed" | "disabled";
   error?: string;
   tools: string[];
@@ -23,6 +23,13 @@ export interface McpServerStatus {
   ms: number;
   /** Where a stdio server's stderr goes. */
   log?: string;
+  /** When it started connecting (for live timers). */
+  startedAt?: number;
+  /**
+   * Left out of the session's tools: it was still starting when the tool
+   * list was fixed (skipped, or connected too late to be added).
+   */
+  excluded?: boolean;
   /** Problems that didn't stop the server, e.g. tools skipped for an unusable input schema. */
   warnings?: string[];
 }
@@ -30,6 +37,8 @@ export interface McpServerStatus {
 interface McpTool {
   /** The tool's name on its server. */
   name: string;
+  /** mcpToolName() for this tool; apiName differs only when that clashes with another server's tool. */
+  baseName: string;
   /** The name the model sees (unique across all servers). */
   apiName: string;
   description?: string;
@@ -41,8 +50,12 @@ interface McpTool {
 interface Connected {
   name: string;
   client: Client;
+  /** Every usable tool the server listed. */
+  listed: McpTool[];
+  /** The ones in the session (a name clash that hashing can't fix drops one). */
   tools: McpTool[];
-  status: McpServerStatus;
+  /** Warnings from listing the tools (naming warnings are added by assignNames). */
+  warnings: string[];
 }
 
 export interface McpCallResult {
@@ -208,15 +221,87 @@ const LooseListToolsResult = z.looseObject({ tools: z.array(z.unknown()), nextCu
  * list fixed afterwards so the tools block (and the prompt cache) stays stable
  * for the life of a session. A server that fails to start is reported, not
  * fatal.
+ *
+ * Connecting can run in the background (interactive mode). The tool list is
+ * fixed by `freeze()`, which the agent calls before its first model call
+ * (after waiting for `settled()`); a server still starting then is left out,
+ * and if it connects later its tools are not added.
  */
 export class McpManager {
   private servers: Connected[] = [];
   /** Recent stderr per stdio server, to explain startup failures. */
   private stderrTail = new Map<string, string>();
   private byToolName = new Map<string, { server: Connected; tool: string }>();
-  status: McpServerStatus[] = [];
+  private states = new Map<string, McpServerStatus>();
+  /** Clients still connecting, so close() can stop them too. */
+  private connecting = new Set<Client>();
+  private listeners = new Set<(s: McpServerStatus) => void>();
+  private _frozen = false;
 
   constructor(private configs: Record<string, McpServerConfig>) {}
+
+  /** Every server connect() was asked to start, by name, with its latest state. */
+  get status(): McpServerStatus[] {
+    return [...this.states.values()].sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  /** Servers still connecting or listing tools (including ones already left out). */
+  get starting(): McpServerStatus[] {
+    return this.status.filter(inProgress);
+  }
+
+  /** Servers still starting that would still make it into the tool list. */
+  get pending(): McpServerStatus[] {
+    return this.starting.filter((s) => !s.excluded);
+  }
+
+  /** Whether the tool list is fixed. */
+  get frozen(): boolean {
+    return this._frozen;
+  }
+
+  /**
+   * Fix the tool list. Servers still starting are left out (marked
+   * `excluded`); returns them the first time, [] after.
+   */
+  freeze(): McpServerStatus[] {
+    if (this._frozen) return [];
+    this._frozen = true;
+    const skipped = this.pending;
+    for (const s of skipped) this.setState({ ...s, excluded: true });
+    // Final names for exactly the servers in the session; nothing is added after this.
+    this.assignNames();
+    return skipped;
+  }
+
+  /** Resolves once no server that could still join the tool list is starting. */
+  settled(): Promise<void> {
+    if (this.pending.length === 0) return Promise.resolve();
+    return new Promise((resolve) => {
+      const off = this.subscribe(() => {
+        if (this.pending.length > 0) return;
+        off();
+        resolve();
+      });
+    });
+  }
+
+  /** Called on every status change. Returns an unsubscribe function. */
+  subscribe(fn: (s: McpServerStatus) => void): () => void {
+    this.listeners.add(fn);
+    return () => void this.listeners.delete(fn);
+  }
+
+  private setState(s: McpServerStatus): void {
+    this.states.set(s.name, s);
+    for (const fn of [...this.listeners]) {
+      try {
+        fn(s);
+      } catch {
+        // a broken listener must not break startup
+      }
+    }
+  }
 
   get hasServers(): boolean {
     return this.servers.length > 0;
@@ -230,24 +315,30 @@ export class McpManager {
   ): Promise<McpServerStatus[]> {
     const timeout = opts.timeoutMs ?? McpManager.DEFAULT_TIMEOUT_MS;
     const report = (s: McpServerStatus) => {
+      // Once left out, a server stays left out; it keeps its start time for timers.
+      const prev = this.states.get(s.name);
+      const st: McpServerStatus = { ...s, startedAt: prev?.startedAt ?? s.startedAt, excluded: prev?.excluded || s.excluded || undefined };
+      if (!st.excluded) delete st.excluded;
+      this.setState(st);
       try {
-        opts.onProgress?.(s);
+        opts.onProgress?.(st);
       } catch {
         // a broken progress display must not break startup
       }
+      return st;
     };
+    // Register every server synchronously, so `pending` is right as soon as this returns its promise.
+    const start = Date.now();
+    for (const [name, cfg] of Object.entries(this.configs)) {
+      if (cfg.disabled) report({ name, state: "disabled", tools: [], ms: 0 });
+      else report({ name, state: "connecting", tools: [], ms: 0, log: "url" in cfg ? undefined : this.logPath(name), startedAt: start, excluded: this._frozen || undefined });
+    }
     await Promise.all(
       Object.entries(this.configs).map(async ([name, cfg]) => {
-        const start = Date.now();
-        if (cfg.disabled) {
-          const st: McpServerStatus = { name, state: "disabled", tools: [], ms: 0 };
-          this.status.push(st);
-          report(st);
-          return;
-        }
+        if (cfg.disabled) return;
         const log = "url" in cfg ? undefined : this.logPath(name);
-        report({ name, state: "connecting", tools: [], ms: 0, log });
         const client = new Client({ name: "freehold", version: "0.1.0" });
+        this.connecting.add(client);
         try {
           const transport = this.transport(name, cfg, opts.cwd);
           await withTimeout(client.connect(transport, { timeout }), timeout, `no response after ${Math.round(timeout / 1000)}s`);
@@ -278,6 +369,7 @@ export class McpManager {
               seen.add(t.name);
               tools.push({
                 name: t.name,
+                baseName: mcpToolName(name, t.name),
                 apiName: mcpToolName(name, t.name),
                 description: typeof t.description === "string" ? t.description : undefined,
                 inputSchema: norm.schema,
@@ -291,27 +383,32 @@ export class McpManager {
             }
             if (cursor) cursors.add(cursor);
           } while (cursor);
-          const st: McpServerStatus = { name, state: "connected", tools: tools.map((t) => t.name), ms: Date.now() - start, log };
+          this.connecting.delete(client);
+          const late = this._frozen;
+          const st: McpServerStatus = { name, state: "connected", tools: tools.map((t) => t.name), ms: Date.now() - start, log, excluded: late || undefined };
           if (warnings.length) st.warnings = warnings;
-          this.servers.push({ name, client, tools, status: st });
-          this.status.push(st);
-          report(st);
+          if (late) {
+            // The tool list is fixed: adding tools now would change it (and maybe names) mid-session.
+            void client.close().catch(() => {});
+            report(st);
+          } else {
+            this.servers.push({ name, client, listed: tools, tools, warnings });
+            this.servers.sort((a, b) => a.name.localeCompare(b.name));
+            report(st);
+            this.assignNames();
+          }
         } catch (err) {
+          this.connecting.delete(client);
           void client.close().catch(() => {});
           // Let the child's last stderr chunk arrive before reading it.
           await new Promise((r) => setTimeout(r, 50));
           const said = lastLine(this.stderrTail.get(name) ?? "");
           const why = describeError(err);
           const error = said && !why.includes(said) ? `${why}: ${said}` : why;
-          const st: McpServerStatus = { name, state: "failed", error, tools: [], ms: Date.now() - start, log: said ? log : undefined };
-          this.status.push(st);
-          report(st);
+          report({ name, state: "failed", error, tools: [], ms: Date.now() - start, log: said ? log : undefined });
         }
       }),
     );
-    this.status.sort((a, b) => a.name.localeCompare(b.name));
-    this.servers.sort((a, b) => a.name.localeCompare(b.name));
-    this.assignNames();
     return this.status;
   }
 
@@ -320,22 +417,36 @@ export class McpManager {
    * still clash after mcpToolName() get the hashed form; a clash that survives
    * that too (a hash collision) drops the later tool with a warning, because
    * duplicate names make the API reject every request.
+   *
+   * Names are a function of the set of servers in the session only (recomputed
+   * from scratch, servers in name order), so they're the same on every start
+   * with the same servers. It runs as servers connect, so tools() is usable
+   * before the freeze, and finally in freeze(); after that no server is added,
+   * so names can't change.
    */
   private assignNames(): void {
     const count = new Map<string, number>();
-    for (const s of this.servers) for (const t of s.tools) count.set(t.apiName, (count.get(t.apiName) ?? 0) + 1);
+    for (const s of this.servers) for (const t of s.listed) count.set(t.baseName, (count.get(t.baseName) ?? 0) + 1);
     this.byToolName.clear();
     for (const s of this.servers) {
-      s.tools = s.tools.filter((t) => {
-        if (count.get(t.apiName)! > 1) t.apiName = hashedName(s.name, t.name);
+      const warnings = [...s.warnings];
+      s.tools = s.listed.filter((t) => {
+        t.apiName = count.get(t.baseName)! > 1 ? hashedName(s.name, t.name) : t.baseName;
         if (this.byToolName.has(t.apiName)) {
-          (s.status.warnings ??= []).push(`skipped tool "${t.name}": its name ${t.apiName} is already taken`);
+          warnings.push(`skipped tool "${t.name}": its name ${t.apiName} is already taken`);
           return false;
         }
         this.byToolName.set(t.apiName, { server: s, tool: t.name });
         return true;
       });
-      s.status.tools = s.tools.map((t) => t.name);
+      const prev = this.states.get(s.name);
+      if (!prev) continue;
+      const tools = s.tools.map((t) => t.name);
+      if (JSON.stringify([prev.tools, prev.warnings ?? []]) === JSON.stringify([tools, warnings])) continue;
+      const next: McpServerStatus = { ...prev, tools };
+      if (warnings.length) next.warnings = warnings;
+      else delete next.warnings;
+      this.setState(next);
     }
   }
 
@@ -403,10 +514,15 @@ export class McpManager {
   }
 
   async close(): Promise<void> {
-    await Promise.all(this.servers.map((s) => s.client.close().catch(() => {})));
+    await Promise.all([...this.servers.map((s) => s.client), ...this.connecting].map((c) => c.close().catch(() => {})));
     this.servers = [];
+    this.connecting.clear();
     this.byToolName.clear();
   }
+}
+
+function inProgress(s: McpServerStatus): boolean {
+  return s.state === "connecting" || s.state === "listing";
 }
 
 function capDescription(d: string, note?: string): string {

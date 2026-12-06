@@ -15,7 +15,8 @@ import { HOOK_EVENTS } from "../config.js";
 import { discoverSkills, skillInvocation } from "../skills.js";
 import { DoublePress } from "./keys.js";
 import { formatJobs, jobStatus, jobsBadge } from "../jobs.js";
-import { mcpSummary, statusLine as mcpStatusLine } from "./startup.js";
+import { mcpProgress, mcpSummary, statusLine as mcpStatusLine } from "./startup.js";
+import { McpManager } from "../mcp.js";
 import * as E from "./editor.js";
 import { History } from "./history.js";
 import { ItemView, ToolGroup } from "./ItemView.js";
@@ -66,7 +67,8 @@ interface RunningTool {
 }
 
 function startupNotices(ext: Extensions): Item[] {
-  const m = ext.mcp ? mcpSummary(ext.mcp.status) : null;
+  // Servers still starting in the background get their summary once they settle.
+  const m = ext.mcp && ext.mcp.starting.length === 0 ? mcpSummary(ext.mcp.status) : null;
   const out: Item[] = m ? [{ kind: "notice", level: m.level, text: m.text }] : [];
   if (ext.plan?.missing.length && ext.definition) out.push({ kind: "notice", level: "warn", text: missingServersText(ext.definition, ext.plan.missing) });
   return out;
@@ -127,6 +129,9 @@ export function App({ initial, resumed, makeClient, ext = {} }: AppProps) {
   const [queued, setQueued] = useState<readonly string[]>([]);
   const [frame, setFrame] = useState(0);
   const [hint, setHint] = useState<string | null>(null);
+  /** The first model call is waiting for MCP servers. */
+  const [mcpWait, setMcpWait] = useState(false);
+  const [, setMcpRev] = useState(0);
   const [jobsRunning, setJobsRunning] = useState(0);
   const history = useRef(new History());
   const histPos = useRef<number | null>(null);
@@ -164,6 +169,25 @@ export function App({ initial, resumed, makeClient, ext = {} }: AppProps) {
     return () => clearInterval(t);
   }, [status]);
 
+  // MCP servers connecting in the background: live status, then the summary.
+  useEffect(() => {
+    const mcp = ext.mcp;
+    if (!mcp || mcp.starting.length === 0) return;
+    const tick = setInterval(() => setMcpRev((r) => r + 1), 100);
+    const off = mcp.subscribe(() => {
+      setMcpRev((r) => r + 1);
+      if (mcp.starting.length > 0) return;
+      off();
+      clearInterval(tick);
+      const m = mcpSummary(mcp.status);
+      if (m) push({ kind: "notice", level: m.level, text: m.text });
+    });
+    return () => {
+      off();
+      clearInterval(tick);
+    };
+  }, [ext, push]);
+
   // Agent events -> UI state.
   useEffect(() => {
     const off = agent.on((e: AgentEvent) => {
@@ -173,7 +197,11 @@ export function App({ initial, resumed, makeClient, ext = {} }: AppProps) {
           setTurnStart(Date.now());
           break;
         case "model_call":
+          setMcpWait(false);
           setStatus("thinking");
+          break;
+        case "mcp_wait":
+          setMcpWait(true);
           break;
         case "thinking_delta":
           if (agent.config.show_thinking) setThinking((t) => t + e.text);
@@ -245,6 +273,7 @@ export function App({ initial, resumed, makeClient, ext = {} }: AppProps) {
           notice(e.text, e.level);
           break;
         case "turn_end": {
+          setMcpWait(false);
           flushGroup();
           setStreaming("");
           setTool(null);
@@ -493,14 +522,23 @@ export function App({ initial, resumed, makeClient, ext = {} }: AppProps) {
           exit();
           return;
         case "mcp": {
-          const st = ext.mcp?.status ?? [];
+          const mcp = ext.mcp;
+          const st = mcp?.status ?? [];
           if (st.length === 0 && ext.plan?.mcpWhy && Object.keys(agent.config.mcp_servers ?? {}).length) return notice(`no MCP servers started in this session (${ext.plan.mcpWhy})`);
-          if (st.length === 0) return notice('no MCP servers configured (add "mcp_servers" to ~/.freehold/config.json)');
+          if (!mcp || st.length === 0) return notice('no MCP servers configured (add "mcp_servers" to ~/.freehold/config.json)');
           const nameWidth = Math.min(24, Math.max(...st.map((s) => s.name.length)));
-          const lines = st.map((s) => mcpStatusLine(s, { nameWidth, frame: 0, now: Date.now(), timeoutMs: 0, color: false }).trimStart());
-          for (const s of st) if (s.state === "connected" && s.tools.length) lines.push(`${s.name}: ${s.tools.join(", ")}`);
+          const now = Date.now();
+          const lines = st.map((s) => mcpStatusLine(s, { nameWidth, frame: 0, now, timeoutMs: McpManager.DEFAULT_TIMEOUT_MS, color: false }).trimStart());
+          for (const s of st) if (s.state === "connected" && !s.excluded && s.tools.length) lines.push(`${s.name}: ${s.tools.join(", ")}`);
           for (const s of st) for (const w of s.warnings ?? []) lines.push(`⚠ ${s.name}: ${w}`);
-          return notice(lines.join("\n"), st.some((s) => s.state === "failed" || s.warnings?.length) ? "warn" : "info");
+          if (mcp.starting.length > 0) {
+            lines.push(
+              mcp.frozen
+                ? "The tool list is fixed for this session: servers that finish starting now are not added."
+                : "Still starting. Your first message waits for them (Esc skips them), then the tool list is fixed.",
+            );
+          }
+          return notice(lines.join("\n"), st.some((s) => s.state === "failed" || s.warnings?.length || s.excluded) ? "warn" : "info");
         }
         case "agents": {
           const defs = discoverAgents(agent.meta.cwd, gitRoot(agent.meta.cwd));
@@ -613,13 +651,16 @@ export function App({ initial, resumed, makeClient, ext = {} }: AppProps) {
           exit();
           return;
         }
+        if (agent.skipMcpWait()) return flashHint("Press Ctrl-C again to quit");
         if (agent.running) agent.stop();
         else if (ed.text) setEd(E.empty);
         return flashHint("Press Ctrl-C again to quit");
       }
       if (key.escape) {
         const now = Date.now();
-        if (agent.running) {
+        if (agent.skipMcpWait()) {
+          // the message goes out without the servers still starting
+        } else if (agent.running) {
           agent.stop();
         } else if (now - lastEsc.current < 600) {
           setEd(E.empty);
@@ -735,7 +776,17 @@ export function App({ initial, resumed, makeClient, ext = {} }: AppProps) {
   const spin = SPINNER[frame % SPINNER.length];
   const elapsed = turnStart ? formatDuration(Date.now() - turnStart) : "";
   let statusLine: React.ReactNode = null;
-  if (status !== "idle") {
+  const mcpLine = ext.mcp ? mcpProgress(ext.mcp.status, Date.now()) : null;
+  if (status !== "idle" && mcpWait && ext.mcp) {
+    const waitingFor = mcpProgress(ext.mcp.pending, Date.now())?.replace(/^MCP \S+ · /, "") ?? "";
+    statusLine = (
+      <Text wrap="truncate-end">
+        <Text color="magenta">{spin} </Text>
+        <Text>{`Waiting for MCP servers: ${waitingFor}`}</Text>
+        <Text dimColor>{"  · Esc to skip them"}</Text>
+      </Text>
+    );
+  } else if (status !== "idle") {
     const runningTool = status === "running" && tool;
     const label = runningTool
       ? tool.description
@@ -818,6 +869,13 @@ export function App({ initial, resumed, makeClient, ext = {} }: AppProps) {
         </Text>
         <Text dimColor>{hint ?? "? shortcuts"}</Text>
       </Box>
+      {mcpLine && !mcpWait ? (
+        <Box width={width}>
+          <Text dimColor wrap="truncate-end">
+            {mcpLine}
+          </Text>
+        </Box>
+      ) : null}
     </Box>
   );
 }

@@ -1,6 +1,7 @@
 // Drives the real CLI in a pseudo-terminal (through python3's pty module, so
 // no native dependencies) and asserts on what a user would see. No network:
-// nothing here sends a message, and the API URL points at a closed port.
+// the API URL points at a closed port, or at the local fake API for the one
+// test that sends a message.
 // Run with `npm run test:tui`; skipped when python3 isn't available.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -10,6 +11,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { tmpHome } from "../helpers.js";
+import { fakeApi } from "../fixtures/fake-api.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const cli = path.resolve(here, "../../src/cli.tsx");
@@ -37,7 +39,7 @@ class Term {
   readonly exited: Promise<number>;
   private proc: ChildProcess;
 
-  constructor(args: string[], o: { cwd: string; home: string; rows?: number; cols?: number }) {
+  constructor(args: string[], o: { cwd: string; home: string; rows?: number; cols?: number; env?: Record<string, string> }) {
     const env: NodeJS.ProcessEnv = { ...process.env };
     // Ink renders only the final frame when it thinks it's in CI.
     for (const k of ["CI", "CONTINUOUS_INTEGRATION", "FREEHOLD_PARENT_SESSION", "FREEHOLD_DEPTH", "FREEHOLD_BUDGET_USD"]) delete env[k];
@@ -48,6 +50,7 @@ class Term {
       ANTHROPIC_BASE_URL: "http://127.0.0.1:9", // nothing should be sent; if it is, it fails locally
       TERM: "xterm-256color",
       EDITOR: "true",
+      ...o.env,
     });
     this.proc = spawn(
       "python3",
@@ -177,32 +180,39 @@ test("a second Ctrl-C after the window doesn't quit", { skip, timeout: 90_000 },
   }
 });
 
-test("MCP startup shows live progress, then the session shows the summary and the failure", { skip, timeout: 120_000 }, async () => {
+test("the TUI comes up at once while MCP servers connect, then shows the summary and the failure", { skip, timeout: 120_000 }, async () => {
   const tag = `mcp-tui-${process.pid}-${Date.now()}`;
   writeConfig({
     fast: { tag },
-    slow: { tag, env: { MCP_TEST_DELAY_MS: "3000" } },
+    slow: { tag, env: { MCP_TEST_DELAY_MS: "4000" } },
     broken: { tag, env: { MCP_TEST_FAIL: "boom: no token" } },
   });
   const p = project();
   const t = new Term([], { cwd: p.cwd, home: p.userHome });
   try {
-    // Live block: a header with a count, and the slow server still in progress while others are done.
-    await t.waitFor("progress with the slow server pending", () =>
-      /Starting MCP servers \([12]\/3\)/.test(t.text()) && /slow\s+(starting…|listing tools…)/.test(t.text()),
-    );
-    await t.waitFor("the startup block to finish", () => t.text().includes("MCP servers ready"));
-    const startup = t.text();
-    assert.match(startup, /✓ fast\s+2 tools/);
-    assert.match(startup, /✓ slow\s+2 tools/);
-    assert.match(startup, /✗ broken\s+.*boom: no token/);
+    // The prompt is up while the slow server is still starting, with a compact progress line.
+    await t.waitFor("the prompt with MCP progress", () => {
+      const f = t.frame();
+      return f.includes(PROMPT) && /MCP [012]\/3 .*slow (starting…|listing tools…) \d+\.\ds/.test(f);
+    });
+    assert.doesNotMatch(t.text(), /MCP: \d\/3 servers connected/, "no summary while a server is still starting");
+    // Typing works right away.
+    t.send("draft");
+    await t.waitFor("the typed text", () => t.frame().includes("draft"));
+    // /mcp shows the per-server details while they connect.
+    t.send("\x7f".repeat(5));
+    await t.waitFor("the input cleared", () => !t.frame().includes("draft"));
+    t.send("/mcp");
+    await sleep(200);
+    t.send("\r");
+    await t.waitFor("/mcp details", () => /slow\s+(starting…|listing tools…)/.test(t.text()) && /Still starting\. Your first message waits/.test(t.text()));
 
-    // Then the TUI repeats the outcome at the top of the session.
-    await t.waitFor("the prompt", () => t.frame().includes(PROMPT));
+    // Once all have settled: the summary with the failure, and the progress line goes away.
     await t.waitFor("the MCP summary", () => /MCP: 2\/3 servers connected, 4 tools/.test(t.text()));
-    const session = t.text(t.raw.indexOf("MCP servers ready"));
+    const session = t.text(t.text().lastIndexOf("MCP: 2/3 servers connected"));
     assert.match(session, /✗ broken: .*boom: no token/);
     assert.match(session, /\/mcp for details/);
+    await t.waitFor("the progress line to go", () => !/MCP \d\/3 ·/.test(t.frame()));
 
     t.send("\x03");
     await t.waitFor("the quit hint", () => t.frame().includes("again to quit"));
@@ -214,7 +224,38 @@ test("MCP startup shows live progress, then the session shows the summary and th
   }
 });
 
-test("Ctrl-C during MCP startup quits promptly and leaves no server behind", { skip, timeout: 120_000 }, async () => {
+test("the first message waits for MCP servers; Esc skips them and sends it", { skip, timeout: 120_000 }, async () => {
+  const tag = `mcp-tui-${process.pid}-${Date.now()}`;
+  writeConfig({ fast: { tag }, stuck: { tag, env: { MCP_TEST_DELAY_MS: "600000" } } });
+  const api = await fakeApi(() => [{ type: "text", text: "reply from the fake" }]);
+  const p = project();
+  const t = new Term([], { cwd: p.cwd, home: p.userHome, env: { ANTHROPIC_BASE_URL: api.url } });
+  try {
+    await t.waitFor("fast connected, stuck pending", () => t.frame().includes(PROMPT) && /MCP 1\/2 · stuck starting…/.test(t.frame()));
+    t.send("hello");
+    await sleep(200);
+    t.send("\r");
+    await t.waitFor("the waiting line", () => /Waiting for MCP servers: stuck starting…/.test(t.frame()));
+    await sleep(500);
+    assert.equal(api.requests.length, 0, "no model call while waiting");
+    t.send("\x1b");
+    await t.waitFor("the reply", () => t.text().includes("reply from the fake"));
+    assert.match(t.text(), /skipped stuck \(still starting\); left out of this session/);
+    const names = api.requests[0].tools.map((x: any) => x.name);
+    assert.deepEqual(names, ["bash", "mcp__fast__add", "mcp__fast__fail"]);
+
+    t.send("\x03");
+    await t.waitFor("the quit hint", () => t.frame().includes("again to quit"));
+    t.send("\x03");
+    assert.equal(await t.exitWithin(15_000), 0);
+    await waitGone(tag);
+  } finally {
+    await t.kill();
+    await api.close();
+  }
+});
+
+test("double Ctrl-C while MCP servers connect quits promptly and leaves no server behind", { skip, timeout: 120_000 }, async () => {
   const tag = `mcp-tui-${process.pid}-${Date.now()}`;
   writeConfig({
     fast: { tag },
@@ -223,13 +264,15 @@ test("Ctrl-C during MCP startup quits promptly and leaves no server behind", { s
   const p = project();
   const t = new Term([], { cwd: p.cwd, home: p.userHome });
   try {
-    await t.waitFor("the stuck server pending", () => /stuck\s+starting…/.test(t.text()) && /✓ fast/.test(t.text()));
+    await t.waitFor("the stuck server pending", () => t.frame().includes(PROMPT) && /MCP 1\/2 · stuck starting…/.test(t.frame()));
     await waitPids(tag, (n) => n >= 2, "both servers running");
     const sent = Date.now();
     t.send("\x03");
+    await t.waitFor("the quit hint", () => t.frame().includes("again to quit"));
+    t.send("\x03");
     const code = await t.exitWithin(10_000);
-    assert.notEqual(code, null, `should quit promptly on Ctrl-C\n${t.text().slice(-2000)}`);
-    assert.equal(code, 130);
+    assert.notEqual(code, null, `should quit promptly on the second Ctrl-C\n${t.text().slice(-2000)}`);
+    assert.equal(code, 0);
     assert.ok(Date.now() - sent < 10_000);
     assert.ok(t.raw.lastIndexOf("\x1b[?25h") > t.raw.lastIndexOf("\x1b[?25l"), "the cursor is shown again");
     await waitGone(tag);

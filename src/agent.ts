@@ -100,6 +100,8 @@ export type AgentEvent =
   | { type: "meter"; meter: Meter }
   | { type: "retry"; attempt: number; error: string }
   | { type: "notice"; level: "info" | "warn" | "error"; text: string }
+  /** The first model call is waiting for MCP servers that are still starting. */
+  | { type: "mcp_wait"; servers: string[] }
   | { type: "turn_end"; reason: "done" | "aborted" | "error" | "refusal" | "limit" | "blocked"; error?: string };
 
 /** What the harness offers beyond the shell. Shared across sessions in one process. */
@@ -378,6 +380,49 @@ export class Agent {
     this.abort?.abort();
   }
 
+  private skipWait: (() => void) | null = null;
+
+  /** Whether the turn is waiting for MCP servers before its first model call. */
+  get waitingForMcp(): boolean {
+    return this.skipWait !== null;
+  }
+
+  /**
+   * Stop waiting for MCP servers and send the message without the ones still
+   * starting (they are left out of the session). False when not waiting.
+   */
+  skipMcpWait(): boolean {
+    if (!this.skipWait) return false;
+    this.skipWait();
+    return true;
+  }
+
+  /**
+   * The tool list is fixed at the first model call (so the prompt cache stays
+   * warm), so that call waits for servers still connecting in the background.
+   * Stopping the turn while waiting leaves the list unfixed for the next turn.
+   */
+  private async settleMcp(signal: AbortSignal): Promise<void> {
+    const mcp = this.mcp!;
+    const pending = mcp.pending;
+    if (pending.length > 0) {
+      this.emit({ type: "mcp_wait", servers: pending.map((s) => s.name) });
+      await new Promise<void>((resolve) => {
+        this.skipWait = resolve;
+        void mcp.settled().then(resolve);
+        if (signal.aborted) resolve();
+        else signal.addEventListener("abort", () => resolve(), { once: true });
+      });
+      this.skipWait = null;
+      if (signal.aborted) return;
+    }
+    const skipped = mcp.freeze();
+    if (skipped.length > 0) {
+      const names = skipped.map((s) => s.name).join(", ");
+      this.emit({ type: "notice", level: "warn", text: `MCP: skipped ${names} (still starting); left out of this session` });
+    }
+  }
+
   /**
    * Move the running foreground bash command to the background (Ctrl-B). Its
    * tool call returns at once with the same result a background start gives.
@@ -516,6 +561,7 @@ export class Agent {
       this.save();
 
       for (let step = 0; ; step++) {
+        if (this.mcp && !this.mcp.frozen) await this.settleMcp(signal);
         if (signal.aborted) {
           end = { type: "turn_end", reason: "aborted" };
           break;
@@ -631,7 +677,7 @@ export class Agent {
       model: this.config.model,
       max_tokens: this.config.max_tokens,
       system: systemPrompt(this.paths.transcript, {
-        mcpServers: this.mcp?.status.filter((s) => s.state === "connected").map((s) => s.name) ?? [],
+        mcpServers: this.mcp?.status.filter((s) => s.state === "connected" && !s.excluded).map((s) => s.name) ?? [],
         hooks: this.hooks.any,
         definition: this.definition,
         depth: this.depth,

@@ -174,7 +174,13 @@ async function main(): Promise<number> {
   const plan = planExtensions(definition, config, { noMcp: !!v["no-mcp"], noHooks: !!v["no-hooks"] });
   // The TUI shows this as a notice in the scrollback instead.
   if (plan.missing.length && headless) process.stderr.write(`! ${missingServersText(definition!, plan.missing)}\n`);
-  const ext = await startExtensions(config, sessionCwd, { plan, definition, quiet });
+  const ext = await startExtensions(config, sessionCwd, {
+    plan,
+    definition,
+    quiet,
+    // Interactive: the TUI comes up at once and shows the servers connecting.
+    background: !headless && !!process.stdin.isTTY,
+  });
   const agent = new Agent(meta, config, sdkClient(), ext);
   // A sub-agent obeys its own max_cost_usd and, live, every budget above it.
   if (lineage.parent && meta.parent === lineage.parent) agent.ancestorBudgets = lineage.budgets;
@@ -202,7 +208,7 @@ async function main(): Promise<number> {
 async function startExtensions(
   config: Config,
   cwd: string,
-  o: { plan: ExtensionPlan; definition?: AgentDefinition; quiet: boolean },
+  o: { plan: ExtensionPlan; definition?: AgentDefinition; quiet: boolean; background: boolean },
 ): Promise<Extensions> {
   const ext: Extensions = { hooks: new Hooks(o.plan.hooks ? config.hooks : {}), definition: o.definition, plan: o.plan };
   const configs = o.plan.servers;
@@ -210,6 +216,11 @@ async function startExtensions(
   if (servers.length === 0) return ext;
   ext.mcp = new McpManager(configs);
   const timeoutMs = McpManager.DEFAULT_TIMEOUT_MS;
+  if (o.background) {
+    // The agent waits for these before its first model call, then fixes the tool list.
+    void ext.mcp.connect({ cwd, timeoutMs }).catch(() => {});
+    return ext;
+  }
   const progress = new StartupProgress(servers, timeoutMs, process.stderr, o.quiet);
   // Ctrl-C while waiting: restore the cursor and leave (the TUI isn't up yet).
   const onSig = () => {

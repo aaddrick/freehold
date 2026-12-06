@@ -32,4 +32,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }) as any)
 server.setRequestHandler(CallToolRequestSchema, async (req) => ({
   content: [{ type: "text", text: `${req.params.name}:${JSON.stringify(req.params.arguments ?? {})}` }],
 }));
+// MCP_TEST_DELAY_MS: start slowly (background-connect tests).
+const delay = Number(process.env.MCP_TEST_DELAY_MS ?? 0);
+if (delay > 0) await new Promise((r) => setTimeout(r, delay));
 await server.connect(new StdioServerTransport());
