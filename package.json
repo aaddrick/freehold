@@ -8,6 +8,7 @@
     "start": "node dist/cli.js",
     "typecheck": "tsc -p . --noEmit",
     "test": "tsx --test test/*.test.ts",
+    "test:tui": "tsx --test test/pty/*.test.ts",
     "demo": "tsx test/demo-launch.tsx"
   },
   "license": "MIT",

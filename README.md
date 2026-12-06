@@ -30,8 +30,17 @@ ant auth login        # or: export ANTHROPIC_API_KEY=...
 npm run dev           # interactive TUI in the current folder
 npm run demo          # the TUI against a scripted fake model: no API key, no cost
 npm test
+npm run test:tui      # drives the real TUI in a pseudo-terminal (needs python3)
 npm run build && node dist/cli.js --help
 ```
+
+`npm run test:tui` runs the CLI in a pty through a small python3 helper
+(`test/fixtures/run-in-pty.py`, no native modules) and checks what you'd see:
+Ctrl-C clearing the input and quitting, the MCP startup display with fast,
+slow and failing servers, and Ctrl-C during MCP startup. It makes no network
+calls and skips itself when python3 is missing. CI
+(`.github/workflows/ci.yml`) runs typecheck, both test suites and the build on
+Ubuntu and macOS with Node 22 and 24.
 
 ```
 freehold                      new session here
