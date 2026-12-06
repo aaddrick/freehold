@@ -61,7 +61,9 @@ export function statusLine(
     }
     case "connected": {
       const n = s.tools.length;
-      return `  ${c.green("✓")} ${name}  ${n} tool${n === 1 ? "" : "s"} ${c.dim(secs(s.ms))}`;
+      const w = s.warnings?.length ?? 0;
+      const warn = w ? c.yellow(` ⚠ ${w} warning${w === 1 ? "" : "s"}`) : "";
+      return `  ${c.green("✓")} ${name}  ${n} tool${n === 1 ? "" : "s"} ${c.dim(secs(s.ms))}${warn}`;
     }
     case "failed":
       return `  ${c.red("✗")} ${name}  ${c.red(s.error ?? "failed")} ${c.dim(secs(s.ms))}${s.log ? c.dim(`  log: ${tildify(s.log)}`) : ""}`;
@@ -114,6 +116,7 @@ export class StartupProgress {
     if (this.tty) return this.draw();
     if (s.state === "failed" || (s.state === "connected" && !this.quiet)) {
       this.out.write(`${statusLine(s, { nameWidth: this.nameWidth, frame: 0, now: Date.now(), timeoutMs: this.timeoutMs, color: false })}\n`);
+      if (!this.quiet) for (const w of s.warnings ?? []) this.out.write(`    ⚠ ${w}\n`);
     }
   }
 
@@ -157,6 +160,8 @@ export function mcpSummary(status: McpServerStatus[]): { text: string; level: "i
   const tools = ok.reduce((n, s) => n + s.tools.length, 0);
   const parts = [`MCP: ${ok.length}/${status.length - status.filter((s) => s.state === "disabled").length} servers connected, ${tools} tool${tools === 1 ? "" : "s"}`];
   for (const f of failed) parts.push(`✗ ${f.name}: ${f.error}${f.log ? ` (log: ${tildify(f.log)})` : ""}`);
-  if (failed.length) parts.push("/mcp for details");
-  return { text: parts.join("\n"), level: failed.length ? "warn" : "info" };
+  const warned = ok.flatMap((s) => (s.warnings ?? []).map((w) => `⚠ ${s.name}: ${w}`));
+  parts.push(...warned);
+  if (failed.length || warned.length) parts.push("/mcp for details");
+  return { text: parts.join("\n"), level: failed.length || warned.length ? "warn" : "info" };
 }
