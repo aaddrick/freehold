@@ -5,6 +5,11 @@ import type { Config } from "./config.js";
 import { runBash, truncateOutput, type BashResult } from "./bash.js";
 import { costOf, type UsageLike } from "./pricing.js";
 import { systemPrompt } from "./prompt.js";
+import type { AgentDefinition } from "./agents.js";
+import { childCost, childEnv, reportToParent } from "./subagent.js";
+import { Hooks, type HookOutcome, type HookPayload } from "./hooks.js";
+import type { McpManager } from "./mcp.js";
+import type { HookEvent } from "./config.js";
 import { environmentContext, saveMeta, sessionPaths, type SessionMeta } from "./session.js";
 
 type B = Anthropic.Beta.Messages.BetaMessage;
@@ -65,7 +70,10 @@ export interface Meter {
   inputTokens: number;
   cachedTokens: number;
   outputTokens: number;
+  /** This session plus its sub-agents. */
   costUsd: number | null;
+  /** The sub-agents' part of costUsd. */
+  subagentCostUsd: number;
   elapsedMs: number;
   model: string;
 }
@@ -83,7 +91,18 @@ export type AgentEvent =
   | { type: "meter"; meter: Meter }
   | { type: "retry"; attempt: number; error: string }
   | { type: "notice"; level: "info" | "warn" | "error"; text: string }
-  | { type: "turn_end"; reason: "done" | "aborted" | "error" | "refusal" | "limit"; error?: string };
+  | { type: "turn_end"; reason: "done" | "aborted" | "error" | "refusal" | "limit" | "blocked"; error?: string };
+
+/** What the harness offers beyond the shell. Shared across sessions in one process. */
+export interface Extensions {
+  mcp?: McpManager;
+  hooks?: Hooks;
+  /** Agent definition this session runs as (from --agent). */
+  definition?: AgentDefinition;
+}
+
+/** A Stop hook may send the model back to work this many times per turn. */
+const MAX_STOP_CONTINUES = 8;
 
 export function formatTokens(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
@@ -101,7 +120,8 @@ export function formatDuration(ms: number): string {
 
 export function meterText(m: Meter): string {
   const cachedPct = m.inputTokens > 0 ? Math.round((m.cachedTokens / m.inputTokens) * 100) : 0;
-  const cost = m.costUsd === null ? "cost unknown" : `cost $${m.costUsd.toFixed(4)}`;
+  const sub = m.subagentCostUsd > 0 ? ` (sub-agents $${m.subagentCostUsd.toFixed(4)})` : "";
+  const cost = m.costUsd === null ? "cost unknown" : `cost $${m.costUsd.toFixed(4)}${sub}`;
   return `<meter>turn ${m.turn} · context ${formatTokens(m.contextTokens)} tokens · session ${formatTokens(m.inputTokens)} in (${cachedPct}% cached) / ${formatTokens(m.outputTokens)} out · ${cost} · elapsed ${formatDuration(m.elapsedMs)}</meter>`;
 }
 
@@ -177,12 +197,19 @@ export class Agent {
   private turnStart = 0;
   usage = { input: 0, cached: 0, output: 0, cost: 0, costKnown: true, context: 0 };
   running = false;
+  readonly mcp: McpManager | undefined;
+  readonly hooks: Hooks;
 
   constructor(
     public meta: SessionMeta,
     public config: Config,
     private client: ModelClient,
+    ext: Extensions = {},
   ) {
+    this.mcp = ext.mcp;
+    this.hooks = ext.hooks ?? new Hooks(config.hooks);
+    this.definition = ext.definition;
+    if (this.definition && !meta.agent) meta.agent = this.definition.name;
     this.paths = sessionPaths(meta.id);
     this.load();
     this.usage.cost = meta.costUsd;
@@ -263,11 +290,28 @@ export class Agent {
     }
   }
 
-  private userText(text: string): ContentParam[] {
+  private userText(text: string, extra: string[] = []): ContentParam[] {
     const blocks: ContentParam[] = [];
-    if (this.messages.length === 0) blocks.push({ type: "text", text: environmentContext(this.meta.cwd) });
+    if (this.messages.length === 0) blocks.push({ type: "text", text: environmentContext(this.meta.cwd, { agents: this.canSpawn }) });
+    for (const e of extra) blocks.push({ type: "text", text: e });
     blocks.push({ type: "text", text });
     return blocks;
+  }
+
+  // ---- hooks ------------------------------------------------------------
+
+  private async hook(event: HookEvent, fields: Record<string, unknown>, opts: { tool?: string; signal?: AbortSignal } = {}): Promise<HookOutcome | null> {
+    if (!this.hooks.has(event)) return null;
+    const payload: HookPayload = {
+      hook_event_name: event,
+      session_id: this.meta.id,
+      transcript_path: this.paths.transcript,
+      cwd: this.meta.cwd,
+      ...fields,
+    };
+    const out = await this.hooks.run(event, payload, opts);
+    for (const w of out.warnings) this.emit({ type: "notice", level: "warn", text: w });
+    return out;
   }
 
   /** Context the user shares with `!cmd` while idle or working. */
@@ -304,14 +348,43 @@ export class Agent {
     this.abort?.abort();
   }
 
+  readonly definition?: AgentDefinition;
+
+  get depth(): number {
+    return this.meta.depth ?? 0;
+  }
+
+  /** Whether this session may start sub-agents of its own. */
+  get canSpawn(): boolean {
+    return this.depth < this.config.max_agent_depth;
+  }
+
+  /** Own spend plus every sub-agent's (as they last reported it). */
+  totalCost(): number {
+    return this.usage.cost + childCost(this.meta.id);
+  }
+
+  /** Environment for commands this session runs, so a `freehold -p` among them is its sub-agent. */
+  commandEnv(): Record<string, string> {
+    const max = this.config.max_cost_usd;
+    return childEnv(this.meta.id, this.depth, max === null ? null : max - this.totalCost());
+  }
+
+  private reportUp(done = false): void {
+    if (!this.meta.parent) return;
+    reportToParent(this.meta.parent, this.meta.id, { costUsd: this.totalCost(), agent: this.meta.agent, done });
+  }
+
   meter(): Meter {
+    const sub = childCost(this.meta.id);
     return {
       turn: this.meta.turns ?? 0,
       contextTokens: this.usage.context,
       inputTokens: this.usage.input,
       cachedTokens: this.usage.cached,
       outputTokens: this.usage.output,
-      costUsd: this.usage.costKnown ? this.usage.cost : null,
+      costUsd: this.usage.costKnown ? this.usage.cost + sub : null,
+      subagentCostUsd: sub,
       elapsedMs: this.meta.elapsedMs + (this.running ? Date.now() - this.turnStart : 0),
       model: this.config.model,
     };
@@ -330,6 +403,7 @@ export class Agent {
     else this.usage.cost += c;
     this.meta.costUsd = this.usage.cost;
     this.meta.turns = (this.meta.turns ?? 0) + 1;
+    this.reportUp();
   }
 
   // ---- the loop ---------------------------------------------------------
@@ -342,11 +416,25 @@ export class Agent {
     if (!this.meta.title) this.meta.title = text.replace(/\s+/g, " ").slice(0, 60);
     this.emit({ type: "turn_start" });
     this.syncFromDisk();
-    this.pushUser(this.userText(text));
-    this.save();
 
     let end: AgentEvent & { type: "turn_end" } = { type: "turn_end", reason: "done" };
+    let stopContinues = 0;
     try {
+      const extra: string[] = [];
+      if (this.messages.length === 0) {
+        const start = await this.hook("SessionStart", { source: "startup" }, { signal });
+        if (start?.context) extra.push(`<hook event="SessionStart">\n${start.context}\n</hook>`);
+      }
+      const submit = await this.hook("UserPromptSubmit", { prompt: text }, { signal });
+      if (submit?.blocked) {
+        this.emit({ type: "notice", level: "warn", text: `prompt blocked by a UserPromptSubmit hook: ${submit.reason}` });
+        end = { type: "turn_end", reason: "blocked", error: submit.reason };
+        return this.finishTurn(end);
+      }
+      if (submit?.context) extra.push(`<hook event="UserPromptSubmit">\n${submit.context}\n</hook>`);
+      this.pushUser(this.userText(text, extra));
+      this.save();
+
       for (let step = 0; ; step++) {
         if (signal.aborted) {
           end = { type: "turn_end", reason: "aborted" };
@@ -357,7 +445,7 @@ export class Agent {
           end = { type: "turn_end", reason: "limit" };
           break;
         }
-        if (this.config.max_cost_usd !== null && this.usage.cost >= this.config.max_cost_usd) {
+        if (this.config.max_cost_usd !== null && this.totalCost() >= this.config.max_cost_usd) {
           this.emit({ type: "notice", level: "warn", text: `stopped: max_cost_usd ($${this.config.max_cost_usd}) reached` });
           end = { type: "turn_end", reason: "limit" };
           break;
@@ -388,6 +476,18 @@ export class Agent {
             this.pushUser(pending.map((t) => ({ type: "text" as const, text: t })));
             this.save();
             continue;
+          }
+          if (!signal.aborted && stopContinues < MAX_STOP_CONTINUES) {
+            const stop = await this.hook("Stop", { stop_hook_active: stopContinues > 0 }, { signal });
+            if (stop?.blocked && !signal.aborted) {
+              stopContinues++;
+              this.emit({ type: "notice", level: "info", text: `Stop hook: ${stop.reason}` });
+              this.pushUser([{ type: "text", text: `[hook] A Stop hook asked you to continue:\n${stop.reason}` }]);
+              this.save();
+              continue;
+            }
+          } else if (stopContinues >= MAX_STOP_CONTINUES) {
+            this.emit({ type: "notice", level: "warn", text: `Stop hook ignored after ${MAX_STOP_CONTINUES} continuations` });
           }
           break;
         }
@@ -427,12 +527,16 @@ export class Agent {
       const message = err instanceof Error ? err.message : String(err);
       this.emit({ type: "notice", level: "error", text: message });
       end = { type: "turn_end", reason: "error", error: message };
-    } finally {
-      this.meta.elapsedMs += Date.now() - this.turnStart;
-      this.running = false;
-      this.abort = null;
-      saveMeta(this.meta);
     }
+    return this.finishTurn(end);
+  }
+
+  private finishTurn(end: AgentEvent & { type: "turn_end" }): AgentEvent & { type: "turn_end" } {
+    this.meta.elapsedMs += Date.now() - this.turnStart;
+    this.running = false;
+    this.abort = null;
+    saveMeta(this.meta);
+    this.reportUp(true);
     this.emit(end);
     // A message queued after the final step starts the next turn.
     const next = this.queue.splice(0);
@@ -444,8 +548,15 @@ export class Agent {
     const p: CreateParams = {
       model: this.config.model,
       max_tokens: this.config.max_tokens,
-      system: systemPrompt(this.paths.transcript),
-      tools: [BASH_TOOL],
+      system: systemPrompt(this.paths.transcript, {
+        mcpServers: this.mcp?.status.filter((s) => s.state === "connected").map((s) => s.name) ?? [],
+        hooks: this.hooks.any,
+        definition: this.definition,
+        depth: this.depth,
+        maxDepth: this.config.max_agent_depth,
+        subagent: !!this.meta.parent,
+      }),
+      tools: [BASH_TOOL, ...(this.mcp?.tools() ?? [])],
       messages: this.messages as Anthropic.Beta.Messages.BetaMessageParam[],
       thinking: { type: "adaptive", display: this.config.show_thinking ? "summarized" : "omitted" },
       output_config: { effort: this.config.reasoning_effort },
@@ -506,31 +617,113 @@ export class Agent {
     signal: AbortSignal,
   ): Promise<ToolResult> {
     const err = (content: string): ToolResult => ({ type: "tool_result", tool_use_id: use.id, content, is_error: true });
-    if (use.name !== "bash") return err(`Unknown tool "${use.name}". The only tool is bash.`);
+    const isMcp = this.mcp?.owns(use.name) ?? false;
+    if (use.name !== "bash" && !isMcp) {
+      const names = ["bash", ...(this.mcp?.tools().map((t) => t.name) ?? [])];
+      return err(`Unknown tool "${use.name}". Available tools: ${names.join(", ")}.`);
+    }
     if (truncated) return err("Your response hit max_tokens while writing this call, so it was not run. Send a shorter command.");
-    const parsed = BashInput.safeParse(use.input);
-    if (!parsed.success) {
-      return err(`Invalid bash input: ${parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`);
+    let bashInput: z.infer<typeof BashInput> | null = null;
+    if (!isMcp) {
+      const parsed = BashInput.safeParse(use.input);
+      if (!parsed.success) {
+        return err(`Invalid bash input: ${parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`);
+      }
+      bashInput = parsed.data;
     }
     if (signal.aborted) return err("[not run: the user stopped the turn]");
-    const { command, description, timeout_s } = parsed.data;
-    this.emit({ type: "tool_start", id: use.id, description, command });
+
+    const pre = await this.hook("PreToolUse", { tool_name: use.name, tool_input: use.input, tool_use_id: use.id }, { tool: use.name, signal });
+    if (signal.aborted) return err("[not run: the user stopped the turn]");
+    if (pre?.blocked) {
+      this.emit({ type: "notice", level: "warn", text: `PreToolUse hook blocked ${use.name}: ${pre.reason}` });
+      return err(`[hook] A PreToolUse hook blocked this call, so it was not run:\n${pre.reason}`);
+    }
+
+    let result: ToolResult;
+    let response: { output: string; exit_code: number | null; is_error: boolean };
+    if (bashInput) {
+      result = await this.runBashTool(use.id, bashInput, signal);
+      const r = this.lastBash!;
+      response = { output: r.output, exit_code: r.exitCode, is_error: result.is_error === true };
+    } else {
+      result = await this.runMcpTool(use, signal);
+      response = { output: this.lastMcpText, exit_code: null, is_error: result.is_error === true };
+    }
+
+    if (!signal.aborted) {
+      const post = await this.hook("PostToolUse", { tool_name: use.name, tool_input: use.input, tool_use_id: use.id, tool_response: response }, { tool: use.name, signal });
+      const note = post?.blocked ? post.reason : post?.context;
+      if (note) {
+        if (post?.blocked) this.emit({ type: "notice", level: "warn", text: `PostToolUse hook on ${use.name}: ${note}` });
+        const tag = `[hook] PostToolUse${post?.blocked ? " feedback" : ""}:\n${note}`;
+        const content = typeof result.content === "string" || result.content === undefined ? [{ type: "text" as const, text: result.content ?? "" }] : result.content;
+        result = { ...result, content: [...content, { type: "text", text: tag }] };
+      }
+    }
+    return result;
+  }
+
+  private lastBash: BashResult | null = null;
+  private lastMcpText = "";
+
+  private async runBashTool(id: string, input: z.infer<typeof BashInput>, signal: AbortSignal): Promise<ToolResult> {
+    const { command, description, timeout_s } = input;
+    this.emit({ type: "tool_start", id, description, command });
     const result = await runBash(command, {
       cwd: this.meta.cwd,
       timeoutS: timeout_s ?? this.config.bash_timeout_s,
       signal,
-      onOutput: (chunk) => this.emit({ type: "tool_output", id: use.id, chunk }),
+      env: this.commandEnv(),
+      onOutput: (chunk) => this.emit({ type: "tool_output", id, chunk }),
     });
-    this.emit({ type: "tool_end", id: use.id, description, command, result });
+    this.lastBash = result;
+    this.emit({ type: "tool_end", id, description, command, result });
     let status = `exit code ${result.exitCode}`;
     if (result.timedOut) status = `killed after ${timeout_s ?? this.config.bash_timeout_s}s timeout`;
     if (result.aborted) status = "interrupted by the user";
     const body = truncateOutput(result.output, this.config.tool_output_max_chars);
     return {
       type: "tool_result",
-      tool_use_id: use.id,
+      tool_use_id: id,
       content: `${body}${body.endsWith("\n") || !body ? "" : "\n"}[${status}, ${formatDuration(result.durationMs)}]`,
       is_error: result.exitCode !== 0 || result.timedOut || result.aborted,
     };
+  }
+
+  private async runMcpTool(use: Anthropic.Beta.Messages.BetaToolUseBlock, signal: AbortSignal): Promise<ToolResult> {
+    const who = this.mcp!.describe(use.name)!;
+    const description = `${who.server} · ${who.tool}`;
+    const command = JSON.stringify(use.input ?? {});
+    this.emit({ type: "tool_start", id: use.id, description, command });
+    const start = Date.now();
+    const timeoutS = this.config.bash_timeout_s;
+    let content: ToolResult["content"];
+    let isError = false;
+    let timedOut = false;
+    let text: string;
+    try {
+      const r = await this.mcp!.call(use.name, use.input, { signal, timeoutMs: timeoutS * 1000 });
+      const max = this.config.tool_output_max_chars;
+      content = r.content.map((b) => (b.type === "text" ? { ...b, text: truncateOutput(b.text, max) } : b));
+      isError = r.isError;
+      text = r.text;
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      timedOut = /timed? ?out/i.test(msg) && !signal.aborted;
+      isError = true;
+      text = signal.aborted ? "interrupted by the user" : `MCP error: ${msg}`;
+      content = text;
+    }
+    this.lastMcpText = text;
+    const result: BashResult = {
+      exitCode: isError ? 1 : 0,
+      output: text,
+      timedOut,
+      aborted: signal.aborted,
+      durationMs: Date.now() - start,
+    };
+    this.emit({ type: "tool_end", id: use.id, description, command, result });
+    return { type: "tool_result", tool_use_id: use.id, content, is_error: isError };
   }
 }

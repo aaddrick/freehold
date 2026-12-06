@@ -15,7 +15,7 @@ export interface BashResult {
  */
 export function runBash(
   command: string,
-  opts: { cwd: string; timeoutS: number; signal?: AbortSignal; onOutput?: (chunk: string) => void },
+  opts: { cwd: string; timeoutS: number; signal?: AbortSignal; onOutput?: (chunk: string) => void; env?: Record<string, string> },
 ): Promise<BashResult> {
   const start = Date.now();
   return new Promise((resolve) => {
@@ -23,7 +23,7 @@ export function runBash(
       cwd: opts.cwd,
       detached: true,
       stdio: ["ignore", "pipe", "pipe"],
-      env: { ...process.env, FREEHOLD: "1", PAGER: "cat", GIT_PAGER: "cat" },
+      env: { ...process.env, FREEHOLD: "1", PAGER: "cat", GIT_PAGER: "cat", ...opts.env },
     });
     let output = "";
     let timedOut = false;

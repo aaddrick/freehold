@@ -4,6 +4,8 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { ensureHome, homeDir } from "./config.js";
+import { discoverSkills, skillsBlock } from "./skills.js";
+import { agentsBlock, discoverAgents } from "./agents.js";
 
 export interface SessionMeta {
   id: string;
@@ -15,6 +17,12 @@ export interface SessionMeta {
   costUsd: number;
   elapsedMs: number;
   turns?: number;
+  /** Set when this session was started by another session's shell (a sub-agent). */
+  parent?: string;
+  /** 0 for a session you started, 1 for its sub-agents, and so on. */
+  depth?: number;
+  /** Agent definition this session runs as (name, or a path when given one). */
+  agent?: string;
 }
 
 export interface SessionPaths {
@@ -40,13 +48,14 @@ export function newSessionId(): string {
   return `${stamp}-${randomBytes(3).toString("hex")}`;
 }
 
-export function createSession(cwd: string, model: string): SessionMeta {
+export function createSession(cwd: string, model: string, extra: Pick<SessionMeta, "parent" | "depth" | "agent"> = {}): SessionMeta {
   ensureHome();
   const id = newSessionId();
   const p = sessionPaths(id);
   fs.mkdirSync(p.dir, { recursive: true });
   const now = new Date().toISOString();
   const meta: SessionMeta = { id, cwd, created: now, updated: now, title: "", model, costUsd: 0, elapsedMs: 0 };
+  for (const [k, v] of Object.entries(extra)) if (v !== undefined && v !== "") (meta as any)[k] = v;
   saveMeta(meta);
   fs.writeFileSync(p.transcript, "[]\n");
   return meta;
@@ -66,7 +75,11 @@ export function loadMeta(id: string): SessionMeta | null {
 }
 
 /** Sessions newest first; only those for `cwd` unless cwd is null. */
-export function listSessions(cwd: string | null): SessionMeta[] {
+/**
+ * Sessions, newest first. Sub-agent sessions are left out unless asked for,
+ * so `-c` and /resume land on the session you were actually working in.
+ */
+export function listSessions(cwd: string | null, opts: { subagents?: boolean } = {}): SessionMeta[] {
   const root = path.join(homeDir(), "sessions");
   let ids: string[] = [];
   try {
@@ -76,11 +89,11 @@ export function listSessions(cwd: string | null): SessionMeta[] {
   }
   return ids
     .map(loadMeta)
-    .filter((m): m is SessionMeta => !!m && (cwd === null || m.cwd === cwd))
+    .filter((m): m is SessionMeta => !!m && (cwd === null || m.cwd === cwd) && (opts.subagents || !m.parent))
     .sort((a, b) => b.updated.localeCompare(a.updated));
 }
 
-function gitRoot(cwd: string): string | null {
+export function gitRoot(cwd: string): string | null {
   try {
     return execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd, stdio: ["ignore", "pipe", "ignore"] })
       .toString()
@@ -102,9 +115,10 @@ function readIf(file: string): string | null {
 /**
  * The environment block sent with the first message of a session: where the
  * model is, plus every AGENTS.md from the repo root down to cwd (CLAUDE.md
- * where a directory has none) and the user's global ~/.freehold/AGENTS.md.
+ * where a directory has none) and the user's global ~/.freehold/AGENTS.md,
+ * then the list of available skills.
  */
-export function environmentContext(cwd: string): string {
+export function environmentContext(cwd: string, opts: { agents?: boolean } = {}): string {
   const root = gitRoot(cwd);
   const lines = [
     "<environment>",
@@ -136,5 +150,7 @@ export function environmentContext(cwd: string): string {
       }
     }
   }
-  return [...lines, ...docs].join("\n");
+  const skills = skillsBlock(discoverSkills(cwd, root));
+  const agents = opts.agents ? agentsBlock(discoverAgents(cwd, root)) : null;
+  return [...lines, ...docs, ...(skills ? [skills] : []), ...(agents ? [agents] : [])].join("\n");
 }

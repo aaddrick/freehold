@@ -3,9 +3,14 @@ import React from "react";
 import fs from "node:fs";
 import { parseArgs } from "node:util";
 import { render } from "ink";
-import { Agent, formatDuration, meterText, sdkClient, type AgentEvent } from "./agent.js";
+import { Agent, formatDuration, meterText, sdkClient, type AgentEvent, type Extensions } from "./agent.js";
+import { Hooks } from "./hooks.js";
+import { McpManager } from "./mcp.js";
+import { StartupProgress } from "./ui/startup.js";
 import { EFFORTS, loadConfig, type Config, type Effort } from "./config.js";
-import { createSession, listSessions, loadMeta, type SessionMeta } from "./session.js";
+import { createSession, gitRoot, listSessions, loadMeta, type SessionMeta } from "./session.js";
+import { agentMcpServers, agentOverrides, discoverAgents, resolveAgent, type AgentDefinition } from "./agents.js";
+import { childCost, lineageFromEnv } from "./subagent.js";
 import { App } from "./ui/App.js";
 
 const USAGE = `freehold — a FreeHand-style terminal coding agent
@@ -16,13 +21,19 @@ Usage
   freehold --resume ID        resume a session by id
   freehold -p "task"          headless: activity to stderr, final reply to stdout
   freehold -p -               read the task from stdin (e.g. git diff | freehold -p -)
+  freehold -p -a NAME "task"  headless as an agent definition (options go anywhere)
   freehold -p "task" --json   headless, JSONL events on stdout
-  freehold sessions [--all]   list sessions
+  freehold sessions [--all]   list sessions (--subagents to include sub-agent runs)
+  freehold agents             list agent definitions
 
 Options
   -m, --model ID              model (default claude-opus-5-5)
   -e, --effort LEVEL          ${EFFORTS.join("|")}
   -C, --cwd DIR               working folder
+  -a, --agent NAME|FILE       run as an agent definition (agents/NAME.md)
+  --no-mcp                    don't start the configured MCP servers
+  --no-hooks                  don't run the configured hooks
+  -q, --quiet                 headless: only errors on stderr (default for sub-agents)
   --max-turns N               stop after N model calls (headless default 1000)
   --max-cost USD              stop when the session costs this much
   -h, --help
@@ -41,7 +52,7 @@ async function main(): Promise<number> {
     args = parseArgs({
       allowPositionals: true,
       options: {
-        print: { type: "string", short: "p" },
+        print: { type: "boolean", short: "p" },
         json: { type: "boolean" },
         continue: { type: "boolean", short: "c" },
         resume: { type: "string" },
@@ -51,6 +62,11 @@ async function main(): Promise<number> {
         "max-turns": { type: "string" },
         "max-cost": { type: "string" },
         all: { type: "boolean" },
+        "no-mcp": { type: "boolean" },
+        "no-hooks": { type: "boolean" },
+        agent: { type: "string", short: "a" },
+        quiet: { type: "boolean", short: "q" },
+        subagents: { type: "boolean" },
         help: { type: "boolean", short: "h" },
       },
     });
@@ -65,13 +81,24 @@ async function main(): Promise<number> {
   }
   const cwd = fs.realpathSync(v.cwd ?? process.cwd());
 
-  if (args.positionals[0] === "sessions") {
-    for (const s of listSessions(v.all ? null : cwd)) {
-      process.stdout.write(`${s.id}  ${s.updated.slice(0, 16).replace("T", " ")}  $${s.costUsd.toFixed(2)}  ${s.title || "(untitled)"}${v.all ? `  ${s.cwd}` : ""}\n`);
+  // With -p, the positionals are the task, so options may come before or after it.
+  const headless = !!v.print;
+  const task = headless ? args.positionals.join(" ") : undefined;
+  if (!headless && args.positionals[0] === "sessions") {
+    for (const s of listSessions(v.all ? null : cwd, { subagents: !!v.subagents })) {
+      const total = s.costUsd + childCost(s.id);
+      const tags = [s.agent ? `[${s.agent}]` : "", s.parent ? `(sub-agent of ${s.parent})` : ""].filter(Boolean).join(" ");
+      process.stdout.write(`${s.id}  ${s.updated.slice(0, 16).replace("T", " ")}  $${total.toFixed(2)}  ${s.title || "(untitled)"}${tags ? `  ${tags}` : ""}${v.all ? `  ${s.cwd}` : ""}\n`);
     }
     return 0;
   }
-  if (args.positionals.length) {
+  if (!headless && args.positionals[0] === "agents") {
+    const defs = discoverAgents(cwd, gitRoot(cwd));
+    if (!defs.length) process.stdout.write("no agent definitions (put NAME.md files in .freehold/agents, .claude/agents, or ~/.freehold/agents)\n");
+    for (const d of defs) process.stdout.write(`${d.name}${d.description ? ` — ${d.description}` : ""}\n  ${d.path}\n`);
+    return 0;
+  }
+  if (!headless && args.positionals.length) {
     process.stderr.write(`unknown command: ${args.positionals[0]}\n\n${USAGE}\n`);
     return 2;
   }
@@ -85,12 +112,23 @@ async function main(): Promise<number> {
     }
     overrides.reasoning_effort = v.effort as Effort;
   }
-  const headless = v.print !== undefined;
   if (v["max-turns"]) overrides.max_turns = Number(v["max-turns"]);
   else if (headless) overrides.max_turns = 1000;
   if (v["max-cost"]) overrides.max_cost_usd = Number(v["max-cost"]);
-  const config = loadConfig(overrides);
 
+  // Sub-agent checks: depth and the parent's remaining budget.
+  const lineage = lineageFromEnv();
+  const base = loadConfig();
+  if (lineage.parent && lineage.depth > base.max_agent_depth) {
+    process.stderr.write(`freehold: sub-agent depth limit reached (max_agent_depth ${base.max_agent_depth}); do this task in the current session\n`);
+    return 3;
+  }
+  if (lineage.budgetUsd !== null && lineage.budgetUsd <= 0) {
+    process.stderr.write("freehold: the parent session's max_cost_usd is used up; not starting a sub-agent\n");
+    return 3;
+  }
+
+  // Resume first: a resumed session keeps the agent it was started with.
   let meta: SessionMeta | null = null;
   if (v.resume) {
     meta = loadMeta(v.resume);
@@ -102,32 +140,103 @@ async function main(): Promise<number> {
     meta = listSessions(cwd)[0] ?? null;
     if (!meta) process.stderr.write("no earlier session in this folder; starting a new one\n");
   }
+  const sessionCwd = meta?.cwd ?? cwd;
+  let definition: AgentDefinition | undefined;
+  const spec = v.agent ?? meta?.agent;
+  if (spec) {
+    try {
+      definition = resolveAgent(spec, sessionCwd, gitRoot(sessionCwd));
+    } catch (e) {
+      if (v.agent) {
+        process.stderr.write(`--agent: ${(e as Error).message}\n`);
+        return 2;
+      }
+      process.stderr.write(`! this session ran as agent "${spec}", which is gone: ${(e as Error).message}\n`);
+    }
+  }
+  const config = loadConfig({ ...(definition ? agentOverrides(definition) : {}), ...overrides });
+  if (lineage.budgetUsd !== null) config.max_cost_usd = Math.min(config.max_cost_usd ?? Infinity, lineage.budgetUsd);
+  const quiet = !!v.quiet || (headless && !!lineage.parent && !v.json);
+
   const resumed = !!meta;
   if (meta && !v.model && meta.model) config.model = meta.model;
-  meta ??= createSession(cwd, config.model);
-  const agent = new Agent(meta, config, sdkClient());
+  // Remember the agent by name, or by absolute path when it was given as a file.
+  const agentRef = definition ? (/[\/]|\.md$/i.test(spec!) ? definition.path : definition.name) : undefined;
+  if (meta && v.agent) meta.agent = agentRef;
+  meta ??= createSession(cwd, config.model, {
+    parent: lineage.parent ?? undefined,
+    depth: lineage.parent ? lineage.depth : undefined,
+    agent: agentRef,
+  });
+  const ext = await startExtensions(config, sessionCwd, {
+    mcp: !v["no-mcp"],
+    hooks: !v["no-hooks"] && (definition?.hooks ?? true),
+    definition,
+    quiet,
+  });
+  const agent = new Agent(meta, config, sdkClient(), ext);
+  try {
+    return await run(agent, ext, { headless, task, json: !!v.json, resumed, quiet });
+  } finally {
+    await Promise.race([ext.mcp?.close(), new Promise((r) => setTimeout(r, 2000))]);
+  }
+}
+
+async function startExtensions(
+  config: Config,
+  cwd: string,
+  o: { mcp: boolean; hooks: boolean; definition?: AgentDefinition; quiet: boolean },
+): Promise<Extensions> {
+  const ext: Extensions = { hooks: new Hooks(o.hooks ? config.hooks : {}), definition: o.definition };
+  const { servers: configs, missing } = agentMcpServers(o.definition, config.mcp_servers ?? {});
+  if (missing.length) process.stderr.write(`! agent ${o.definition!.name} wants MCP servers that aren't configured: ${missing.join(", ")}\n`);
+  const servers = Object.keys(configs);
+  if (!o.mcp || servers.length === 0) return ext;
+  ext.mcp = new McpManager(configs);
+  const timeoutMs = McpManager.DEFAULT_TIMEOUT_MS;
+  const progress = new StartupProgress(servers, timeoutMs, process.stderr, o.quiet);
+  // Ctrl-C while waiting: restore the cursor and leave (the TUI isn't up yet).
+  const onSig = () => {
+    progress.finish();
+    process.stderr.write("\n");
+    process.exit(130);
+  };
+  process.once("SIGINT", onSig);
+  try {
+    await ext.mcp.connect({ cwd, timeoutMs, onProgress: (s) => progress.update(s) });
+  } finally {
+    progress.finish();
+    process.off("SIGINT", onSig);
+  }
+  return ext;
+}
+
+async function run(agent: Agent, ext: Extensions, o: { headless: boolean; task?: string; json: boolean; resumed: boolean; quiet: boolean }): Promise<number> {
+  const headless = o.headless;
+  const resumed = o.resumed;
+  const v = { print: o.task, json: o.json };
 
   if (headless) {
-    let task = v.print!;
-    if (task === "-") task = await readStdin();
+    let task = v.print ?? "";
+    if (task === "-" || (!task && !process.stdin.isTTY)) task = await readStdin();
     if (!task.trim()) {
       process.stderr.write("empty task\n");
       return 2;
     }
-    return runHeadless(agent, task, !!v.json);
+    return runHeadless(agent, task, !!v.json, o.quiet);
   }
 
   if (!process.stdin.isTTY) {
     process.stderr.write("interactive mode needs a terminal; use -p for headless runs\n");
     return 2;
   }
-  const app = render(<App initial={agent} resumed={resumed} makeClient={sdkClient} />, { exitOnCtrlC: false });
+  const app = render(<App initial={agent} resumed={resumed} makeClient={sdkClient} ext={ext} />, { exitOnCtrlC: false });
   await app.waitUntilExit();
   process.stdout.write(`\nsession ${agent.meta.id} · resume with: freehold --resume ${agent.meta.id}\n`);
   return 0;
 }
 
-async function runHeadless(agent: Agent, task: string, json: boolean): Promise<number> {
+async function runHeadless(agent: Agent, task: string, json: boolean, quiet = false): Promise<number> {
   const out = (o: object) => process.stdout.write(JSON.stringify(o) + "\n");
   const err = (s: string) => process.stderr.write(s + "\n");
   let finalText = "";
@@ -135,6 +244,11 @@ async function runHeadless(agent: Agent, task: string, json: boolean): Promise<n
   agent.on((e: AgentEvent) => {
     if (json) {
       out(e);
+      return;
+    }
+    if (quiet) {
+      if (e.type === "text_done") finalText = e.text;
+      else if (e.type === "notice") err(`${e.level === "error" ? "✗" : "!"} ${e.text}`);
       return;
     }
     switch (e.type) {
@@ -162,8 +276,17 @@ async function runHeadless(agent: Agent, task: string, json: boolean): Promise<n
     }
     if (e.type === "text_done") finalText = e.text;
   });
-  const onSig = () => agent.stop();
-  process.once("SIGINT", onSig);
+  // First Ctrl-C stops the turn cleanly; a second one quits at once.
+  let interrupts = 0;
+  const onSig = () => {
+    if (++interrupts > 1) {
+      err("interrupted");
+      process.exit(130);
+    }
+    err("stopping (Ctrl-C again to quit now)");
+    agent.stop();
+  };
+  process.on("SIGINT", onSig);
   const end = await agent.runTurn(task);
   process.off("SIGINT", onSig);
   if (json) {

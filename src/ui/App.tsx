@@ -1,14 +1,20 @@
+import { agentOverrides, discoverAgents, resolveAgent, type AgentDefinition } from "../agents.js";
+import { childCost, childReports } from "../subagent.js";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { Box, Static, Text, useApp, useInput, usePaste, useWindowSize } from "ink";
-import { Agent, formatDuration, formatTokens, type AgentEvent, type Meter, type ModelClient } from "../agent.js";
+import { Agent, formatDuration, formatTokens, type AgentEvent, type Extensions, type Meter, type ModelClient } from "../agent.js";
 import { runBash } from "../bash.js";
 import { EFFORTS, type Config, type Effort } from "../config.js";
 import { MODELS } from "../pricing.js";
-import { createSession, listSessions, loadMeta, saveMeta, sessionPaths, type SessionMeta } from "../session.js";
+import { createSession, gitRoot, listSessions, loadMeta, saveMeta, sessionPaths, type SessionMeta } from "../session.js";
+import { HOOK_EVENTS } from "../config.js";
+import { discoverSkills, skillInvocation } from "../skills.js";
+import { DoublePress } from "./keys.js";
+import { mcpSummary, statusLine as mcpStatusLine } from "./startup.js";
 import * as E from "./editor.js";
 import { History } from "./history.js";
 import { ItemView, ToolGroup } from "./ItemView.js";
@@ -22,7 +28,9 @@ export const SHORTCUTS = `Keys
   Alt+Enter, Ctrl-J  newline
   ↑/↓              history (↑ on empty input while working takes back a queued message)
   Ctrl-R           search history
-  Esc, Ctrl-C      stop the turn (the model keeps its partial text)
+  Esc              stop the turn (the model keeps its partial text)
+  Ctrl-C           stop the turn, or clear the input
+  Ctrl-C Ctrl-C    quit
   Esc Esc          clear input
   Ctrl-O           toggle full output of the running/last command
   Ctrl-G           edit input in $VISUAL/$EDITOR
@@ -40,6 +48,8 @@ export const HELP = `Commands
   /new, /clear     start a new session    /rename <title>   rename the session
   /copy            copy the last reply    /export [file]    write the conversation as Markdown
   /diff            git diff --stat        /help             this list
+  /mcp             MCP servers and tools  /skills           list skills (run one with /<name> [args])
+  /hooks           configured hooks       /agents           agent definitions (for --agent and sub-agents)
   /quit, /exit     quit`;
 
 type Status = "idle" | "thinking" | "writing" | "running";
@@ -52,10 +62,15 @@ interface RunningTool {
   output: string;
 }
 
+function startupNotices(ext: Extensions): Item[] {
+  const m = ext.mcp ? mcpSummary(ext.mcp.status) : null;
+  return m ? [{ kind: "notice", level: m.level, text: m.text }] : [];
+}
+
 function banner(meta: SessionMeta, config: Config, resumed: boolean): Item {
   return {
     kind: "banner",
-    text: `freehold · ${config.model} · effort ${config.reasoning_effort}\n${meta.cwd}\n${resumed ? `resumed session ${meta.id}` : `session ${meta.id}`} · ? for shortcuts · /help for commands`,
+    text: `freehold · ${config.model} · effort ${config.reasoning_effort}${meta.agent ? ` · agent ${meta.agent}` : ""}\n${meta.cwd}\n${resumed ? `resumed session ${meta.id}` : `session ${meta.id}`} · ? for shortcuts · /help for commands`,
   };
 }
 
@@ -77,14 +92,17 @@ export interface AppProps {
   initial: Agent;
   resumed: boolean;
   makeClient: () => ModelClient;
+  /** MCP servers and hooks, shared by every session this process opens. */
+  ext?: Extensions;
 }
 
-export function App({ initial, resumed, makeClient }: AppProps) {
+export function App({ initial, resumed, makeClient, ext = {} }: AppProps) {
   const { exit, suspendTerminal } = useApp();
   const { columns } = useWindowSize();
   const [agent, setAgent] = useState(initial);
   const [items, setItems] = useState<Item[]>(() => [
     banner(initial.meta, initial.config, resumed),
+    ...startupNotices(ext),
     ...(resumed ? transcriptToItems(initial.messages) : []),
   ]);
   const [staticKey, setStaticKey] = useState(0);
@@ -109,10 +127,20 @@ export function App({ initial, resumed, makeClient }: AppProps) {
   const draft = useRef("");
   const lastEsc = useRef(0);
   const lastCtrlD = useRef(0);
+  const ctrlC = useRef(new DoublePress(1500));
+  const hintTimer = useRef<NodeJS.Timeout | null>(null);
   const groupRef = useRef<ToolCall[]>([]);
 
   const push = useCallback((...it: Item[]) => setItems((xs) => [...xs, ...it]), []);
   const notice = useCallback((text: string, level: "info" | "warn" | "error" = "info") => push({ kind: "notice", level, text }), [push]);
+
+  /** Show a footer hint that clears itself. */
+  const flashHint = useCallback((text: string, ms = 1500) => {
+    if (hintTimer.current) clearTimeout(hintTimer.current);
+    setHint(text);
+    hintTimer.current = setTimeout(() => setHint((h) => (h === text ? null : h)), ms);
+  }, []);
+  useEffect(() => () => void (hintTimer.current && clearTimeout(hintTimer.current)), []);
 
   const flushGroup = useCallback(() => {
     if (groupRef.current.length) {
@@ -322,17 +350,18 @@ export function App({ initial, resumed, makeClient }: AppProps) {
               `session  ${agent.meta.id}${agent.meta.title ? ` — ${agent.meta.title}` : ""}`,
               `folder   ${agent.meta.cwd}`,
               `model    ${agent.config.model} · effort ${agent.config.reasoning_effort}`,
+              ...(agent.meta.agent ? [`agent    ${agent.meta.agent}${agent.definition ? ` (${agent.definition.path})` : " (definition not found)"}`] : []),
               `context  ${formatTokens(m.contextTokens)} tokens · ${agent.messages.length} messages`,
               `tokens   ${formatTokens(m.inputTokens)} in (${formatTokens(m.cachedTokens)} cached) · ${formatTokens(m.outputTokens)} out`,
-              `cost     ${m.costUsd === null ? "unknown" : `$${m.costUsd.toFixed(4)}`} · active ${formatDuration(m.elapsedMs)}`,
+              `cost     ${m.costUsd === null ? "unknown" : `$${m.costUsd.toFixed(4)}`}${m.subagentCostUsd > 0 ? ` (sub-agents $${m.subagentCostUsd.toFixed(4)} across ${childReports(agent.meta.id).length})` : ""} · active ${formatDuration(m.elapsedMs)}`,
               `files    ${agent.paths.dir}`,
             ].join("\n"),
           );
         }
         case "new":
         case "clear": {
-          const meta = createSession(agent.meta.cwd, agent.config.model);
-          switchAgent(new Agent(meta, { ...agent.config }, makeClient()), false);
+          const meta = createSession(agent.meta.cwd, agent.config.model, { agent: agent.meta.agent });
+          switchAgent(new Agent(meta, { ...agent.config }, makeClient(), { ...ext, definition: agent.definition }), false);
           return;
         }
         case "resume": {
@@ -343,13 +372,23 @@ export function App({ initial, resumed, makeClient }: AppProps) {
               .map((s) => ({
                 label: s.title || "(untitled)",
                 value: s.id,
-                hint: `${s.updated.slice(0, 16).replace("T", " ")} · $${s.costUsd.toFixed(2)}${all ? ` · ${s.cwd}` : ""}`,
+                hint: `${s.updated.slice(0, 16).replace("T", " ")} · $${(s.costUsd + childCost(s.id)).toFixed(2)}${s.agent ? ` · ${s.agent}` : ""}${all ? ` · ${s.cwd}` : ""}`,
               })),
             onSelect: (id: string) => {
               setPicker(null);
               const meta = loadMeta(id);
               if (!meta) return notice(`session ${id} not found`, "error");
-              switchAgent(new Agent(meta, { ...agent.config, model: meta.model || agent.config.model }, makeClient()), true);
+              // The resumed session keeps its own agent definition, not this one's.
+              let definition: AgentDefinition | undefined;
+              if (meta.agent) {
+                try {
+                  definition = resolveAgent(meta.agent, meta.cwd, gitRoot(meta.cwd));
+                } catch (e) {
+                  notice(`this session ran as agent "${meta.agent}", which is gone: ${(e as Error).message}`, "warn");
+                }
+              }
+              const cfg = { ...agent.config, ...(definition ? agentOverrides(definition) : {}), model: meta.model || agent.config.model };
+              switchAgent(new Agent(meta, cfg, makeClient(), { ...ext, definition }), true);
             },
             onCancel: () => setPicker(null),
             onKey: (input, _ctrl, id) => {
@@ -360,7 +399,17 @@ export function App({ initial, resumed, makeClient }: AppProps) {
               if (input === "d") {
                 const trash = path.join(path.dirname(path.dirname(sessionPaths(id).dir)), "trash");
                 fs.mkdirSync(trash, { recursive: true });
-                fs.renameSync(sessionPaths(id).dir, path.join(trash, id));
+                // Its sub-agent sessions (hidden from this list) go with it.
+                const everything = listSessions(null, { subagents: true });
+                const doomed = [id];
+                for (let i = 0; i < doomed.length; i++) doomed.push(...everything.filter((m) => m.parent === doomed[i]).map((m) => m.id));
+                for (const d of doomed) {
+                  try {
+                    fs.renameSync(sessionPaths(d).dir, path.join(trash, d));
+                  } catch {
+                    // already gone
+                  }
+                }
                 setPicker(build(all));
                 return true;
               }
@@ -408,11 +457,56 @@ export function App({ initial, resumed, makeClient }: AppProps) {
           agent.stop();
           exit();
           return;
-        default:
+        case "mcp": {
+          const st = ext.mcp?.status ?? [];
+          if (st.length === 0) return notice('no MCP servers configured (add "mcp_servers" to ~/.freehold/config.json)');
+          const nameWidth = Math.min(24, Math.max(...st.map((s) => s.name.length)));
+          const lines = st.map((s) => mcpStatusLine(s, { nameWidth, frame: 0, now: Date.now(), timeoutMs: 0, color: false }).trimStart());
+          for (const s of st) if (s.state === "connected" && s.tools.length) lines.push(`${s.name}: ${s.tools.join(", ")}`);
+          return notice(lines.join("\n"), st.some((s) => s.state === "failed") ? "warn" : "info");
+        }
+        case "agents": {
+          const defs = discoverAgents(agent.meta.cwd, gitRoot(agent.meta.cwd));
+          if (defs.length === 0) return notice("no agent definitions (add NAME.md under .freehold/agents, .claude/agents or ~/.freehold/agents)");
+          const head = agent.canSpawn ? "" : `(sub-agents are off at this depth: max_agent_depth ${agent.config.max_agent_depth})\n`;
+          return notice(
+            head +
+              defs
+                .map((d) => `${d.name}${d.name === agent.definition?.name ? " (this session)" : ""}  ${d.description || "(no description)"}${d.model ? ` · ${d.model}` : ""}\n    ${d.path}`)
+                .join("\n") +
+              "\nstart a session as one: freehold --agent NAME · the model starts them with freehold -p --agent NAME",
+          );
+        }
+        case "skills": {
+          const skills = discoverSkills(agent.meta.cwd, gitRoot(agent.meta.cwd));
+          if (skills.length === 0) return notice("no skills found (add <name>/SKILL.md under ~/.freehold/skills or .freehold/skills)");
+          return notice(skills.map((s) => `/${s.name}  ${s.description || "(no description)"}\n    ${s.path}`).join("\n"));
+        }
+        case "hooks": {
+          const h = agent.config.hooks ?? {};
+          const lines = HOOK_EVENTS.flatMap((ev) =>
+            (h[ev] ?? []).flatMap((spec) =>
+              [spec.command, ...(spec.hooks ?? []).map((x) => x.command)]
+                .filter(Boolean)
+                .map((c) => `${ev}${spec.matcher ? ` [${spec.matcher}]` : ""}  ${c}`),
+            ),
+          );
+          return notice(lines.length ? lines.join("\n") : 'no hooks configured (add "hooks" to ~/.freehold/config.json)');
+        }
+        default: {
+          const skill = discoverSkills(agent.meta.cwd, gitRoot(agent.meta.cwd)).find((s) => s.name === cmd);
+          if (skill) {
+            if (!agent.meta.title) agent.meta.title = line.slice(0, 60);
+            push({ kind: "user", text: line, queued: agent.running });
+            agent.send(skillInvocation(skill, arg));
+            setQueued([...agent.queued]);
+            return;
+          }
           notice(`unknown command /${cmd} (not sent to the model) — /help lists commands`, "warn");
+        }
       }
     },
-    [agent, items, push, notice, pickModel, openInEditor, switchAgent, makeClient, exit],
+    [agent, items, push, notice, pickModel, openInEditor, switchAgent, makeClient, exit, ext],
   );
 
   const submit = useCallback(async () => {
@@ -427,7 +521,7 @@ export function App({ initial, resumed, makeClient }: AppProps) {
       const shared = !text.startsWith("!!");
       const command = text.slice(shared ? 1 : 2).trim();
       if (!command) return;
-      const r = await runBash(command, { cwd: agent.meta.cwd, timeoutS: agent.config.bash_timeout_s });
+      const r = await runBash(command, { cwd: agent.meta.cwd, timeoutS: agent.config.bash_timeout_s, env: agent.commandEnv() });
       push({ kind: "shell", command, output: r.output, shared, exitCode: r.exitCode });
       if (shared) {
         agent.shareContext(`The user ran \`${command}\` (exit ${r.exitCode}):\n<output>\n${lastLines(r.output, 400)}\n</output>`);
@@ -476,9 +570,14 @@ export function App({ initial, resumed, makeClient }: AppProps) {
 
       // Stop / clear / quit.
       if (key.ctrl && input === "c") {
-        if (agent.running) return agent.stop();
-        if (ed.text) return setEd(E.empty);
-        return setHint("Press Ctrl-D to quit");
+        if (ctrlC.current.press()) {
+          agent.stop();
+          exit();
+          return;
+        }
+        if (agent.running) agent.stop();
+        else if (ed.text) setEd(E.empty);
+        return flashHint("Press Ctrl-C again to quit");
       }
       if (key.escape) {
         const now = Date.now();

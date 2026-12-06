@@ -49,7 +49,8 @@ Headless exit codes: 0 ok, 1 error or limit, 2 could not start, 130 interrupted.
 next tool result. `Alt+Enter`/`Ctrl-J` adds a newline. `↑/↓` moves through
 history; `↑` on an empty input while working takes back a queued message.
 `Ctrl-R` searches history. `Esc`/`Ctrl-C` stops the turn and keeps the partial
-text; `Esc Esc` clears the input. `Ctrl-O` shows the full output of the running
+text; `Ctrl-C` on an idle prompt clears the input, and `Ctrl-C` twice within
+1.5 s quits. `Esc Esc` clears the input. `Ctrl-O` shows the full output of the running
 or last command. `Ctrl-G` edits the input in `$EDITOR`. `Alt-P` switches model.
 `Ctrl-L` redraws. `Ctrl-D` quits. `?` lists all of this.
 
@@ -57,18 +58,130 @@ or last command. `Ctrl-G` edits the input in `$EDITOR`. `Alt-P` switches model.
 without sharing. Slash commands: `/model`, `/effort`, `/thinking`, `/context`
 (opens the transcript in `$EDITOR`), `/status`, `/resume` (`Ctrl-A` all
 folders, `Ctrl-D` moves a session to `~/.freehold/trash`), `/new`, `/rename`,
-`/copy`, `/export`, `/diff`, `/help`, `/quit`. An unknown `/word` is never sent
-to the model.
+`/copy`, `/export`, `/diff`, `/mcp`, `/skills`, `/hooks`, `/help`, `/quit`.
+`/<skill> [args]` runs a skill. An unknown `/word` is never sent to the model.
 
 ## Config
 
 Optional: `~/.freehold/config.json` (or `$FREEHOLD_HOME`). Defaults are in
 `src/config.ts`: `model` (`claude-opus-5-5`), `reasoning_effort` (`high`),
 `bash_timeout_s`, `tool_output_max_chars`, `max_tokens`, `max_turns`,
-`max_cost_usd`, `show_thinking`, `notify` (`bell` after turns over 30 s, or
+`max_cost_usd`, `max_agent_depth`, `show_thinking`, `notify` (`bell` after turns over 30 s, or
 `off`), and `fallbacks`. AGENTS.md files are read from `~/.freehold/AGENTS.md`
 and from the repo root down to the current folder (CLAUDE.md where a folder
 has none), then sent with the first message.
+
+### MCP servers
+
+```json
+{
+  "mcp_servers": {
+    "github": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-github"],
+                "env": { "GITHUB_TOKEN": "${GITHUB_TOKEN}" } },
+    "docs":   { "type": "http", "url": "https://example.com/mcp",
+                "headers": { "Authorization": "Bearer ${DOCS_TOKEN}" } }
+  }
+}
+```
+
+Servers start once, when freehold starts (`--no-mcp` skips them). While they
+come up you see a live line per server (starting, listing tools, then ✓ with
+its tool count or ✗ with the reason, which includes the last thing the server
+printed to stderr). Each server gets 20 s. `Ctrl-C` quits while you wait.
+Failures are repeated at the top of the session. Their tools
+are offered to the model as `mcp__<server>__<tool>` next to `bash`, and the
+tool list then stays fixed for the session so the prompt cache stays warm. A
+server that fails to start is reported and skipped. Stdio servers' stderr goes
+to `~/.freehold/mcp-logs/<server>.log`. `type` is `stdio` (default with
+`command`), `http` (streamable HTTP, default with `url`), or `sse`. `${VAR}` in
+`env` and `headers` is read from your environment. `/mcp` shows status.
+
+### Skills
+
+A skill is a folder with a `SKILL.md`:
+
+```markdown
+---
+name: release
+description: Cut a release: bump the version, tag, write the changelog
+---
+Steps... ($ARGUMENTS is what follows /release; ${SKILL_DIR} is this folder)
+```
+
+Skills are read from `~/.claude/skills`, `~/.freehold/skills`, and
+`.claude/skills` / `.freehold/skills` in each folder from the repo root down to
+the current folder. Later folders win on a name clash. The model gets each
+skill's name, description, and path in the first message, and reads the
+`SKILL.md` with the shell when it needs one. You can also run one directly with
+`/release [args]`. Built-in commands win over skills of the same name.
+
+### Hooks
+
+Shell commands run at points in the loop. Each one gets a JSON event on stdin
+(`hook_event_name`, `session_id`, `transcript_path`, `cwd`, plus `prompt`,
+`tool_name`/`tool_input`/`tool_response` where they apply).
+
+```json
+{
+  "hooks": {
+    "PreToolUse":  [{ "matcher": "bash", "command": "~/bin/guard.sh" }],
+    "PostToolUse": [{ "matcher": "mcp__.*", "command": "~/bin/log.sh", "timeout_s": 10 }],
+    "Stop":        [{ "command": "npm test --silent >/dev/null 2>&1 || { echo 'tests fail' >&2; exit 2; }" }]
+  }
+}
+```
+
+| Event | Exit 2 (or stdout `{"decision":"block","reason":...}`) | Stdout on exit 0 |
+|---|---|---|
+| `SessionStart` | — | added to the first message |
+| `UserPromptSubmit` | prompt not sent; reason shown to you | added to the prompt |
+| `PreToolUse` | call not run; reason is its result | — |
+| `PostToolUse` | reason appended to the result | appended to the result if JSON `additionalContext` |
+| `Stop` | model continues with the reason (at most 8 times per turn) | — |
+
+Any other non-zero exit is shown as a warning and does not block. `matcher` is
+a regex on the tool name (`bash`, `mcp__server__tool`); omit it to match all.
+The Claude Code shape `{ "matcher": ..., "hooks": [{ "type": "command",
+"command": ... }] }` works too. Hooks run in the session folder with
+`FREEHOLD_SESSION_ID` and `FREEHOLD_PROJECT_DIR` set; default timeout 60 s.
+
+## Agent definitions and sub-agents
+
+An agent definition is a markdown file, `NAME.md`, in an `agents/` folder.
+The folders are searched like skills: `~/.claude/agents`, `~/.freehold/agents`,
+then `.claude/agents` and `.freehold/agents` from the repo root down. Claude
+Code agent files work. The body is added to the system prompt. Front matter
+can set `name`, `description`, `model` (an id, `opus`/`sonnet`/`haiku`, or
+`inherit`), `effort`, `max_turns`, `max_cost_usd`, `mcp` (`true`, `false`, or a
+list of server names) and `hooks` (`false` to skip them).
+
+```
+freehold --agent reviewer                  # interactive, as reviewer
+freehold -p --agent reviewer "check HEAD"  # headless (or -a FILE.md)
+freehold agents                            # list them; /agents in a session
+```
+
+A resumed session keeps its agent. Flags (`--model`, `--effort`,
+`--max-cost`, ...) beat the definition, which beats `config.json`.
+
+**Sub-agents** are plain `freehold -p` runs started from a session's shell.
+There's no special tool. The system prompt tells the model about it, and its
+first message lists the agent definitions. Commands a session runs get
+`FREEHOLD_PARENT_SESSION`, `FREEHOLD_DEPTH` and `FREEHOLD_BUDGET_USD`, so a
+`freehold` among them:
+
+- is quiet: only its final reply on stdout and one `done` line on stderr
+  (`--quiet` does this anywhere);
+- counts its cost, its own sub-agents included, in the parent's meter and
+  against the parent's `max_cost_usd`. It refuses to start once that's used up.
+  Parallel children each get the remainder at their start, so they can overshoot
+  a little; the parent still stops at its next step;
+- refuses to start past `max_agent_depth` (default 2; 0 turns sub-agents off);
+- is left out of `-c`, `/resume` and `freehold sessions`
+  (`freehold sessions --subagents` shows them). Deleting a session in
+  `/resume` deletes its sub-agents too.
+
+`--no-hooks` and `--no-mcp` work for any run.
 
 ## Notes
 
@@ -82,7 +195,7 @@ has none), then sent with the first message.
   `server-side-fallback-2026-07-01`). If the model declines for policy reasons,
   the API retries on its default fallback model. Set `"fallbacks": false` to
   turn it off.
-- **Not implemented** from FreeHand: other providers (OpenAI and friends), MCP,
-  skills and command files, hooks, file snapshots and `/undo`, `/fork`, image
+- **Not implemented** from FreeHand: other providers (OpenAI and friends),
+  command files, MCP resources and prompts (tools only), MCP OAuth, file snapshots and `/undo`, `/fork`, image
   paste, the web UI, vim mode, and Ctrl-F find. Scrolling uses your terminal's
   own scrollback.
