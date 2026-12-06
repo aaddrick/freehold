@@ -1,24 +1,25 @@
 // A tiny stand-in for the Messages API (streaming), for process-level tests.
-// `reply(request)` decides the content blocks; every request is recorded.
+// `reply(request)` decides the content blocks (it may hold a request by returning
+// a promise); every request is recorded.
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 
 export type Block = { type: "text"; text: string } | { type: "tool_use"; id: string; name: string; input: unknown };
 
-export async function fakeApi(reply: (req: any) => Block[], opts: { delayMs?: number } = {}): Promise<{ url: string; requests: any[]; close: () => Promise<void> }> {
+export async function fakeApi(reply: (req: any) => Block[] | Promise<Block[]>, opts: { delayMs?: number } = {}): Promise<{ url: string; requests: any[]; close: () => Promise<void> }> {
   const requests: any[] = [];
   let n = 0;
   const server = http.createServer((req, res) => {
     let body = "";
     req.on("data", (c) => (body += c));
-    req.on("end", () => {
+    req.on("end", async () => {
       if (req.method !== "POST" || !req.url?.startsWith("/v1/messages")) {
         res.writeHead(404).end();
         return;
       }
       const params = JSON.parse(body);
       requests.push(params);
-      const blocks = reply(params);
+      const blocks = await reply(params);
       if (opts.delayMs) setTimeout(() => respond(params, blocks), opts.delayMs);
       else respond(params, blocks);
     });
