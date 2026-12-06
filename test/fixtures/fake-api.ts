@@ -5,7 +5,7 @@ import type { AddressInfo } from "node:net";
 
 export type Block = { type: "text"; text: string } | { type: "tool_use"; id: string; name: string; input: unknown };
 
-export async function fakeApi(reply: (req: any) => Block[]): Promise<{ url: string; requests: any[]; close: () => Promise<void> }> {
+export async function fakeApi(reply: (req: any) => Block[], opts: { delayMs?: number } = {}): Promise<{ url: string; requests: any[]; close: () => Promise<void> }> {
   const requests: any[] = [];
   let n = 0;
   const server = http.createServer((req, res) => {
@@ -19,6 +19,11 @@ export async function fakeApi(reply: (req: any) => Block[]): Promise<{ url: stri
       const params = JSON.parse(body);
       requests.push(params);
       const blocks = reply(params);
+      if (opts.delayMs) setTimeout(() => respond(params, blocks), opts.delayMs);
+      else respond(params, blocks);
+    });
+    const respond = (params: any, blocks: Block[]) => {
+      if (res.destroyed) return; // the client gave up (killed or aborted)
       res.writeHead(200, { "content-type": "text/event-stream", "request-id": `req_${++n}` });
       const send = (type: string, data: object) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
       send("message_start", {
@@ -41,9 +46,9 @@ export async function fakeApi(reply: (req: any) => Block[]): Promise<{ url: stri
       send("message_delta", { delta: { stop_reason: stop, stop_sequence: null }, usage: { output_tokens: 20 } });
       send("message_stop", {});
       res.end();
-    });
+    };
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const { port } = server.address() as AddressInfo;
-  return { url: `http://127.0.0.1:${port}`, requests, close: () => new Promise((r) => server.close(() => r())) };
+  return { url: `http://127.0.0.1:${port}`, requests, close: () => new Promise((r) => { server.close(() => r()); server.closeAllConnections(); }) };
 }

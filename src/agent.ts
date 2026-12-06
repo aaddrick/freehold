@@ -8,7 +8,7 @@ import { JobManager, logTail, type Job } from "./jobs.js";
 import { costOf, type UsageLike } from "./pricing.js";
 import { systemPrompt } from "./prompt.js";
 import type { AgentDefinition, ExtensionPlan } from "./agents.js";
-import { childCost, childEnv, reportToParent } from "./subagent.js";
+import { type Budget, childCost, childEnv, exhausted, reportToParent } from "./subagent.js";
 import { Hooks, type HookOutcome, type HookPayload } from "./hooks.js";
 import type { McpManager } from "./mcp.js";
 import type { HookEvent } from "./config.js";
@@ -424,15 +424,32 @@ export class Agent {
     return this.usage.cost + childCost(this.meta.id);
   }
 
+  /**
+   * Budgets of the sessions above this one (a sub-agent's, from its
+   * environment). Each covers that session's whole tree and is checked before
+   * every step, alongside this session's own max_cost_usd.
+   */
+  ancestorBudgets: Budget[] = [];
+
   /** Environment for commands this session runs, so a `freehold -p` among them is its sub-agent. */
   commandEnv(): Record<string, string> {
     const max = this.config.max_cost_usd;
-    return childEnv(this.meta.id, this.depth, max === null ? null : max - this.totalCost());
+    const own = max === null ? [] : [{ session: this.meta.id, limitUsd: max }];
+    return childEnv(this.meta.id, this.depth, [...this.ancestorBudgets, ...own]);
+  }
+
+  /** Why the next model call must not happen, if a budget is used up. */
+  budgetStop(): string | null {
+    const max = this.config.max_cost_usd;
+    if (max !== null && this.totalCost() >= max) return `max_cost_usd ($${max}) reached`;
+    const b = exhausted(this.ancestorBudgets);
+    if (b) return `the ${b.session === this.meta.parent ? "parent" : "ancestor"} session's max_cost_usd ($${b.limitUsd}) is used up (session ${b.session})`;
+    return null;
   }
 
   private reportUp(done = false): void {
     if (!this.meta.parent) return;
-    reportToParent(this.meta.parent, this.meta.id, { costUsd: this.totalCost(), agent: this.meta.agent, done });
+    reportToParent(this.meta.parent, this.meta.id, { ownUsd: this.usage.cost, agent: this.meta.agent, done });
   }
 
   meter(): Meter {
@@ -463,6 +480,8 @@ export class Agent {
     else this.usage.cost += c;
     this.meta.costUsd = this.usage.cost;
     this.meta.turns = (this.meta.turns ?? 0) + 1;
+    // Sub-agents check this session's budget against the spend on disk.
+    saveMeta(this.meta);
     this.reportUp();
   }
 
@@ -506,8 +525,9 @@ export class Agent {
           end = { type: "turn_end", reason: "limit" };
           break;
         }
-        if (this.config.max_cost_usd !== null && this.totalCost() >= this.config.max_cost_usd) {
-          this.emit({ type: "notice", level: "warn", text: `stopped: max_cost_usd ($${this.config.max_cost_usd}) reached` });
+        const over = this.budgetStop();
+        if (over) {
+          this.emit({ type: "notice", level: "warn", text: `stopped: ${over}` });
           end = { type: "turn_end", reason: "limit" };
           break;
         }
