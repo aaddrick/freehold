@@ -318,6 +318,7 @@ async function runHeadless(agent: Agent, task: string, json: boolean, quiet = fa
     agent.stop();
   };
   process.on("SIGINT", onSig);
+  agent.headless = true;
   const end = await agent.runTurn(task);
   process.off("SIGINT", onSig);
   // Nobody is left to hear about background jobs once the final turn ends.

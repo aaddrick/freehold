@@ -242,3 +242,26 @@ setInterval(() => {}, 1000);`,
     await until(() => !alive(pid));
   }
 });
+
+test("headless: stopping with jobs running gets one reminder; interactive gets none", async () => {
+  const steps = () => [
+    () => ({ content: [bg("t1", "sleep 30")] }),
+    () => ({ content: [text("started")] }),
+    () => ({ content: [text("not waiting")] }),
+    () => ({ content: [text("should not be reached")] }),
+  ];
+  const h = newAgent(steps());
+  h.agent.headless = true;
+  const end = await h.agent.runTurn("go");
+  assert.equal(end.reason, "done");
+  assert.equal(h.requests.length, 3, "one extra model call for the reminder, not a loop");
+  const last = JSON.stringify(h.requests[2]!.messages.at(-1));
+  assert.match(last, /headless run/);
+  assert.match(last, /pgid \d+/);
+  h.agent.killJobs();
+
+  const i = newAgent(steps());
+  await i.agent.runTurn("go");
+  assert.equal(i.requests.length, 2, "interactive sessions keep jobs running after the turn");
+  i.agent.killJobs();
+});

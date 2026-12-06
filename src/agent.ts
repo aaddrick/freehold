@@ -219,6 +219,12 @@ export class Agent {
   private turnStart = 0;
   usage = { input: 0, cached: 0, output: 0, cost: 0, costKnown: true, context: 0 };
   running = false;
+  /**
+   * Headless runs end when the turn does, which kills any background jobs.
+   * If the model stops with jobs still running, it is told so once and may
+   * wait for them, kill them, or finish anyway.
+   */
+  headless = false;
   /** Background jobs: started with run_in_background or moved there with Ctrl-B. */
   readonly jobs: JobManager;
   /** Notes about finished jobs, delivered with the next tool result or message. */
@@ -543,6 +549,7 @@ export class Agent {
 
     let end: AgentEvent & { type: "turn_end" } = { type: "turn_end", reason: "done" };
     let stopContinues = 0;
+    let jobsNudged = false;
     try {
       const extra: string[] = [];
       if (this.messages.length === 0) {
@@ -615,6 +622,21 @@ export class Agent {
             }
           } else if (stopContinues >= MAX_STOP_CONTINUES) {
             this.emit({ type: "notice", level: "warn", text: `Stop hook ignored after ${MAX_STOP_CONTINUES} continuations` });
+          }
+          const running = this.headless && !jobsNudged && !signal.aborted ? this.jobs.running() : [];
+          if (running.length > 0) {
+            jobsNudged = true;
+            const list = running.map((j) => `${j.id} (${j.description || j.command}; pgid ${j.pid}; log ${j.logPath})`).join(", ");
+            this.emit({ type: "notice", level: "info", text: `${running.length} background job${running.length === 1 ? "" : "s"} still running; asking the model before ending` });
+            this.pushUser([
+              ...this.takeJobNotes().map((t) => ({ type: "text" as const, text: t })),
+              {
+                type: "text",
+                text: `[harness] This is a headless run: it ends when you stop, and background jobs still running then are killed. Running: ${list}. If you need their results, wait for them (e.g. poll the log or \`while kill -0 -PGID 2>/dev/null; do sleep 2; done\` with a suitable timeout_s), then reply. Otherwise reply now.`,
+              },
+            ]);
+            this.save();
+            continue;
           }
           break;
         }

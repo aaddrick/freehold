@@ -21,7 +21,9 @@ meter**, and let it decide everything else.
   start a turn. `Ctrl-B` moves the running command to the background, and the
   model gets the same result. The footer shows how many are running. Jobs are
   killed when freehold exits, on `/new` or `/resume`, and when a headless
-  run's final turn ends (it says so on stderr).
+  run's final turn ends (it says so on stderr). In a headless run, a model
+  that stops with jobs still running is reminded once, and can wait for them
+  before its final reply.
 - **Memory.** The model's whole context is
   `~/.freehold/sessions/<id>/transcript.json`, and the system prompt tells the
   model where it is. The model can prune or summarize it with the shell, and
