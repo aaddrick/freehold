@@ -6,7 +6,7 @@ import path from "node:path";
 import { runBash, truncateOutput, type BashResult, type DetachedRun } from "./bash.js";
 import { JobManager, logTail, type Job } from "./jobs.js";
 import { costOf, type UsageLike } from "./pricing.js";
-import { allProviders, splitModel, streamChat, type ProviderConfig } from "./providers.js";
+import { allProviders, providerEffort, splitModel, streamChat, type ProviderConfig } from "./providers.js";
 import { systemPrompt } from "./prompt.js";
 import type { AgentDefinition, ExtensionPlan } from "./agents.js";
 import { type Budget, childCost, childEnv, exhausted, reportToParent } from "./subagent.js";
@@ -95,6 +95,8 @@ export interface Meter {
   subagentCostUsd: number;
   elapsedMs: number;
   model: string;
+  /** Reasoning effort the model is sent; null when its provider takes none. */
+  effort: string | null;
 }
 
 export type AgentEvent =
@@ -155,7 +157,7 @@ export function meterText(m: Meter): string {
   const cachedPct = m.inputTokens > 0 ? Math.round((m.cachedTokens / m.inputTokens) * 100) : 0;
   const sub = m.subagentCostUsd > 0 ? ` (sub-agents $${m.subagentCostUsd.toFixed(4)})` : "";
   const cost = m.costUsd === null ? "cost unknown" : `cost $${m.costUsd.toFixed(4)}${sub}`;
-  return `<meter>turn ${m.turn} · context ${formatTokens(m.contextTokens)} tokens · session ${formatTokens(m.inputTokens)} in (${cachedPct}% cached) / ${formatTokens(m.outputTokens)} out · ${cost} · elapsed ${formatDuration(m.elapsedMs)}</meter>`;
+  return `<meter>turn ${m.turn} · model ${m.model} · effort ${m.effort ?? "n/a"} · context ${formatTokens(m.contextTokens)} tokens · session ${formatTokens(m.inputTokens)} in (${cachedPct}% cached) / ${formatTokens(m.outputTokens)} out · ${cost} · elapsed ${formatDuration(m.elapsedMs)}</meter>`;
 }
 
 function contentOf(m: MessageParam): ContentParam[] {
@@ -526,7 +528,19 @@ export class Agent {
       subagentCostUsd: sub,
       elapsedMs: this.meta.elapsedMs + (this.running ? Date.now() - this.turnStart : 0),
       model: this.config.model,
+      effort: this.effectiveEffort(),
     };
+  }
+
+  /** The effort actually sent with requests for the current model. */
+  private effectiveEffort(): string | null {
+    const effort = this.config.reasoning_effort;
+    try {
+      const hit = splitModel(this.config.model, allProviders(this.config.providers));
+      return hit ? providerEffort(hit.provider, effort) : effort;
+    } catch {
+      return effort;
+    }
   }
 
   private account(msg: B): void {

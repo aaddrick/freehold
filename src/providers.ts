@@ -146,9 +146,15 @@ export function toChatRequest(params: CreateParams, model: string, provider: Pro
       function: { name: t.name, description: t.description ?? "", parameters: t.input_schema },
     }));
   }
-  const effort = params.output_config?.effort;
-  if (provider.reasoning_effort && effort) body.reasoning_effort = effort === "low" || effort === "medium" ? effort : "high";
+  const effort = providerEffort(provider, params.output_config?.effort);
+  if (effort) body.reasoning_effort = effort;
   return body;
+}
+
+/** The reasoning_effort an OpenAI-compatible provider is sent, or null if it gets none. */
+export function providerEffort(provider: ProviderConfig, effort: string | null | undefined): string | null {
+  if (!provider.reasoning_effort || !effort) return null;
+  return effort === "low" || effort === "medium" ? effort : "high";
 }
 
 // ---- response translation -----------------------------------------------
