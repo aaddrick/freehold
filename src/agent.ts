@@ -2,7 +2,9 @@ import fs from "node:fs";
 import Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
 import type { Config } from "./config.js";
-import { runBash, truncateOutput, type BashResult } from "./bash.js";
+import path from "node:path";
+import { runBash, truncateOutput, type BashResult, type DetachedRun } from "./bash.js";
+import { JobManager, logTail, type Job } from "./jobs.js";
 import { costOf, type UsageLike } from "./pricing.js";
 import { systemPrompt } from "./prompt.js";
 import type { AgentDefinition, ExtensionPlan } from "./agents.js";
@@ -52,7 +54,12 @@ export const BASH_TOOL: Anthropic.Beta.Messages.BetaTool = {
         type: "string",
         description: "A few words saying what the command does, shown to the user as its title.",
       },
-      timeout_s: { type: "number", description: "Timeout in seconds (default 120)." },
+      timeout_s: { type: "number", description: "Timeout in seconds (default 120). Ignored for background jobs." },
+      run_in_background: {
+        type: "boolean",
+        description:
+          "Start the command as a background job and return at once with its job id, log file and process group id. You get a note when it finishes.",
+      },
     },
     required: ["command", "description"],
   },
@@ -62,6 +69,7 @@ const BashInput = z.object({
   command: z.string().min(1),
   description: z.string(),
   timeout_s: z.number().positive().optional(),
+  run_in_background: z.boolean().optional(),
 });
 
 export interface Meter {
@@ -88,6 +96,7 @@ export type AgentEvent =
   | { type: "tool_output"; id: string; chunk: string }
   | { type: "tool_end"; id: string; description: string; command: string; result: BashResult }
   | { type: "context_edit"; note: string }
+  | { type: "job"; state: "started" | "finished"; job: Job }
   | { type: "meter"; meter: Meter }
   | { type: "retry"; attempt: number; error: string }
   | { type: "notice"; level: "info" | "warn" | "error"; text: string }
@@ -110,6 +119,15 @@ export function formatTokens(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
   if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
   return String(n);
+}
+
+/** What the model is told when a background job ends. */
+export function jobNote(job: Job): string {
+  const ran = formatDuration((job.end ?? Date.now()) - job.start);
+  const status = job.signal ? `${job.killed ? "killed" : "terminated"} by ${job.signal}` : `exit code ${job.exitCode}`;
+  const title = job.description ? `${job.description}: ` : "";
+  const tail = logTail(job.logPath, 10);
+  return `[harness] Background job ${job.id} (${title}${job.command.length > 120 ? `${job.command.slice(0, 120)}...` : job.command}) finished: ${status} after ${ran}. Log: ${job.logPath}${tail ? `\nLast lines:\n${tail}` : " (empty)"}`;
 }
 
 export function formatDuration(ms: number): string {
@@ -199,6 +217,12 @@ export class Agent {
   private turnStart = 0;
   usage = { input: 0, cached: 0, output: 0, cost: 0, costKnown: true, context: 0 };
   running = false;
+  /** Background jobs: started with run_in_background or moved there with Ctrl-B. */
+  readonly jobs: JobManager;
+  /** Notes about finished jobs, delivered with the next tool result or message. */
+  private jobNotes: string[] = [];
+  /** Detaches the foreground bash command while one is running. */
+  private foreground: { detach: () => DetachedRun | null; command: string; description: string; job?: Job } | null = null;
   readonly mcp: McpManager | undefined;
   readonly hooks: Hooks;
 
@@ -213,6 +237,10 @@ export class Agent {
     this.definition = ext.definition;
     if (this.definition && !meta.agent) meta.agent = this.definition.name;
     this.paths = sessionPaths(meta.id);
+    this.jobs = new JobManager(path.join(this.paths.dir, "jobs"), (job, state) => {
+      if (state === "finished") this.jobNotes.push(jobNote(job));
+      this.emit({ type: "job", state, job });
+    });
     this.load();
     this.usage.cost = meta.costUsd;
   }
@@ -350,6 +378,36 @@ export class Agent {
     this.abort?.abort();
   }
 
+  /**
+   * Move the running foreground bash command to the background (Ctrl-B). Its
+   * tool call returns at once with the same result a background start gives.
+   * Returns the new job, or null when no bash command is running.
+   */
+  background(): Job | null {
+    const fg = this.foreground;
+    if (!fg || fg.job) return null;
+    const run = fg.detach();
+    if (!run) return null;
+    fg.job = this.jobs.adopt(run.child, run.output, { command: fg.command, description: fg.description, start: run.start });
+    return fg.job;
+  }
+
+  /** Whether a bash command is running in the foreground (so Ctrl-B applies). */
+  get foregroundRunning(): boolean {
+    return !!this.foreground && !this.foreground.job;
+  }
+
+  /** Notes about jobs that finished since the model last heard. */
+  private takeJobNotes(): string[] {
+    return this.jobNotes.splice(0);
+  }
+
+  /** End the session's jobs (quit, /new, end of a headless run). Returns those that were running. */
+  killJobs(): Job[] {
+    this.jobNotes = [];
+    return this.jobs.killAll();
+  }
+
   readonly definition?: AgentDefinition;
 
   get depth(): number {
@@ -434,6 +492,7 @@ export class Agent {
         return this.finishTurn(end);
       }
       if (submit?.context) extra.push(`<hook event="UserPromptSubmit">\n${submit.context}\n</hook>`);
+      extra.push(...this.takeJobNotes());
       this.pushUser(this.userText(text, extra));
       this.save();
 
@@ -475,7 +534,7 @@ export class Agent {
           this.emit({ type: "meter", meter: this.meter() });
           const pending = this.queue.splice(0);
           if (pending.length > 0 && !signal.aborted) {
-            this.pushUser(pending.map((t) => ({ type: "text" as const, text: t })));
+            this.pushUser([...this.takeJobNotes(), ...pending].map((t) => ({ type: "text" as const, text: t })));
             this.save();
             continue;
           }
@@ -514,6 +573,7 @@ export class Agent {
           });
         }
         if (editNote) tail.push({ type: "text", text: editNote });
+        for (const n of this.takeJobNotes()) tail.push({ type: "text", text: n });
         for (const q of this.queue.splice(0)) tail.push({ type: "text", text: q });
         const meter = this.meter();
         tail.push({ type: "text", text: meterText(meter) });
@@ -672,13 +732,34 @@ export class Agent {
   private async runBashTool(id: string, input: z.infer<typeof BashInput>, signal: AbortSignal): Promise<ToolResult> {
     const { command, description, timeout_s } = input;
     this.emit({ type: "tool_start", id, description, command });
-    const result = await runBash(command, {
-      cwd: this.meta.cwd,
-      timeoutS: timeout_s ?? this.config.bash_timeout_s,
-      signal,
-      env: this.commandEnv(),
-      onOutput: (chunk) => this.emit({ type: "tool_output", id, chunk }),
-    });
+    if (input.run_in_background) {
+      let job: Job;
+      try {
+        job = this.jobs.start(command, { cwd: this.meta.cwd, description, env: this.commandEnv() });
+      } catch (e) {
+        const result: BashResult = { exitCode: 127, output: String((e as Error).message), timedOut: false, aborted: false, durationMs: 0 };
+        this.lastBash = result;
+        this.emit({ type: "tool_end", id, description, command, result });
+        return { type: "tool_result", tool_use_id: id, content: result.output, is_error: true };
+      }
+      return this.backgroundResult(id, description, command, job, 0);
+    }
+    const fg: NonNullable<typeof this.foreground> = { detach: () => null, command, description };
+    this.foreground = fg;
+    let result: BashResult;
+    try {
+      result = await runBash(command, {
+        cwd: this.meta.cwd,
+        timeoutS: timeout_s ?? this.config.bash_timeout_s,
+        signal,
+        env: this.commandEnv(),
+        onOutput: (chunk) => this.emit({ type: "tool_output", id, chunk }),
+        onStart: (detach) => (fg.detach = detach),
+      });
+    } finally {
+      this.foreground = null;
+    }
+    if (result.backgrounded && fg.job) return this.backgroundResult(id, description, command, fg.job, result.durationMs);
     this.lastBash = result;
     this.emit({ type: "tool_end", id, description, command, result });
     let status = `exit code ${result.exitCode}`;
@@ -691,6 +772,19 @@ export class Agent {
       content: `${body}${body.endsWith("\n") || !body ? "" : "\n"}[${status}, ${formatDuration(result.durationMs)}]`,
       is_error: result.exitCode !== 0 || result.timedOut || result.aborted,
     };
+  }
+
+  private backgroundResult(id: string, description: string, command: string, job: Job, durationMs: number): ToolResult {
+    const moved = job.origin === "moved" ? `The user moved this command to the background after ${formatDuration(durationMs)}. ` : "";
+    const content = `${moved}Running in the background as job ${job.id} (pid ${job.pid}, process group ${job.pid}).
+Output (stdout+stderr) goes to ${job.logPath}
+Check on it: tail -n 50 ${job.logPath}
+Stop it: kill -TERM -${job.pid} (the minus sign targets the whole process group)
+You will get a note with its exit code and last lines when it finishes.`;
+    const result: BashResult = { exitCode: null, output: content, timedOut: false, aborted: false, durationMs, backgrounded: true, jobId: job.id };
+    this.lastBash = result;
+    this.emit({ type: "tool_end", id, description, command, result });
+    return { type: "tool_result", tool_use_id: id, content };
   }
 
   private async runMcpTool(use: Anthropic.Beta.Messages.BetaToolUseBlock, signal: AbortSignal): Promise<ToolResult> {

@@ -12,6 +12,16 @@ meter**, and let it decide everything else.
   shown to you) and an optional `timeout_s` (default 120 s). Each command runs
   in its own process group, so Esc or a timeout kills the whole tree. Jobs the
   model detaches with `&` or `nohup` don't hold the turn open.
+- **Background jobs.** With `run_in_background: true` the call returns at once
+  with a job id, the log file (`~/.freehold/sessions/<id>/jobs/<n>.log`,
+  stdout and stderr) and the process group id. The model checks on the job with
+  `tail` and stops it with `kill -TERM -PGID`. When a job ends, the model gets
+  a note with its exit code, run time and last lines, along with its next tool
+  result or your next message. A job that ends while the model is idle does not
+  start a turn. `Ctrl-B` moves the running command to the background, and the
+  model gets the same result. The footer shows how many are running. Jobs are
+  killed when freehold exits, on `/new` or `/resume`, and when a headless
+  run's final turn ends (it says so on stderr).
 - **Memory.** The model's whole context is
   `~/.freehold/sessions/<id>/transcript.json`, and the system prompt tells the
   model where it is. The model can prune or summarize it with the shell, and
@@ -52,13 +62,15 @@ history; `↑` on an empty input while working takes back a queued message.
 text; `Ctrl-C` on an idle prompt clears the input, and `Ctrl-C` twice within
 1.5 s quits. `Esc Esc` clears the input. `Ctrl-O` shows the full output of the running
 or last command. `Ctrl-G` edits the input in `$EDITOR`. `Alt-P` switches model.
-`Ctrl-L` redraws. `Ctrl-D` quits. `?` lists all of this.
+`Ctrl-B` moves the running command to the background (otherwise it moves the
+cursor left). `Ctrl-L` redraws. `Ctrl-D` quits. `?` lists all of this.
 
 `!cmd` runs a command and shares its output with the model; `!!cmd` runs it
 without sharing. Slash commands: `/model`, `/effort`, `/thinking`, `/context`
 (opens the transcript in `$EDITOR`), `/status`, `/resume` (`Ctrl-A` all
 folders, `Ctrl-D` moves a session to `~/.freehold/trash`), `/new`, `/rename`,
-`/copy`, `/export`, `/diff`, `/mcp`, `/skills`, `/hooks`, `/help`, `/quit`.
+`/copy`, `/export`, `/diff`, `/jobs` (background jobs and their status;
+`/jobs kill ID` or `/jobs kill all` sends SIGTERM to the process group, then SIGKILL after 3 s), `/mcp`, `/skills`, `/hooks`, `/help`, `/quit`.
 `/<skill> [args]` runs a skill. An unknown `/word` is never sent to the model.
 
 ## Config

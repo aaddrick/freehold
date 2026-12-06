@@ -14,6 +14,7 @@ import { createSession, gitRoot, listSessions, loadMeta, saveMeta, sessionPaths,
 import { HOOK_EVENTS } from "../config.js";
 import { discoverSkills, skillInvocation } from "../skills.js";
 import { DoublePress } from "./keys.js";
+import { formatJobs, jobStatus, jobsBadge } from "../jobs.js";
 import { mcpSummary, statusLine as mcpStatusLine } from "./startup.js";
 import * as E from "./editor.js";
 import { History } from "./history.js";
@@ -33,6 +34,7 @@ export const SHORTCUTS = `Keys
   Ctrl-C Ctrl-C    quit
   Esc Esc          clear input
   Ctrl-O           toggle full output of the running/last command
+  Ctrl-B           move the running command to the background (see /jobs)
   Ctrl-G           edit input in $VISUAL/$EDITOR
   Alt-P            switch model
   Ctrl-L           redraw
@@ -50,6 +52,7 @@ export const HELP = `Commands
   /diff            git diff --stat        /help             this list
   /mcp             MCP servers and tools  /skills           list skills (run one with /<name> [args])
   /hooks           configured hooks       /agents           agent definitions (for --agent and sub-agents)
+  /jobs            background jobs        /jobs kill ID|all stop a background job
   /quit, /exit     quit`;
 
 type Status = "idle" | "thinking" | "writing" | "running";
@@ -124,6 +127,7 @@ export function App({ initial, resumed, makeClient, ext = {} }: AppProps) {
   const [queued, setQueued] = useState<readonly string[]>([]);
   const [frame, setFrame] = useState(0);
   const [hint, setHint] = useState<string | null>(null);
+  const [jobsRunning, setJobsRunning] = useState(0);
   const history = useRef(new History());
   const histPos = useRef<number | null>(null);
   const draft = useRef("");
@@ -200,8 +204,8 @@ export function App({ initial, resumed, makeClient, ext = {} }: AppProps) {
           break;
         case "tool_end": {
           const r = e.result;
-          const failed = r.exitCode !== 0 || r.timedOut || r.aborted;
-          const st = r.timedOut ? "timed out" : r.aborted ? "interrupted" : `exit ${r.exitCode}`;
+          const failed = !r.jobId && (r.exitCode !== 0 || r.timedOut || r.aborted);
+          const st = r.jobId ? `background job ${r.jobId}` : r.timedOut ? "timed out" : r.aborted ? "interrupted" : `exit ${r.exitCode}`;
           const call: ToolCall = {
             id: e.id,
             description: e.description,
@@ -218,6 +222,13 @@ export function App({ initial, resumed, makeClient, ext = {} }: AppProps) {
           setStatus("thinking");
           break;
         }
+        case "job":
+          setJobsRunning(agent.jobs.running().length);
+          if (e.state === "finished") {
+            flushGroup();
+            notice(`job ${e.job.id} ${jobStatus(e.job)}: ${e.job.description || e.job.command}`, e.job.exitCode === 0 ? "info" : "warn");
+          }
+          break;
         case "context_edit":
           flushGroup();
           push({ kind: "context_edit", note: e.note });
@@ -262,9 +273,13 @@ export function App({ initial, resumed, makeClient, ext = {} }: AppProps) {
   const switchAgent = useCallback(
     (next: Agent, isResume: boolean) => {
       agent.stop();
+      // The old session's jobs would report to nobody.
+      const killed = agent.killJobs();
       process.stdout.write("\x1b[2J\x1b[3J\x1b[H");
       setAgent(next);
-      setItems([banner(next.meta, next.config, isResume), ...(isResume ? transcriptToItems(next.messages) : [])]);
+      setJobsRunning(0);
+      const note: Item[] = killed.length ? [{ kind: "notice", level: "warn", text: `killed ${killed.length} background job${killed.length === 1 ? "" : "s"} of the previous session` }] : [];
+      setItems([banner(next.meta, next.config, isResume), ...note, ...(isResume ? transcriptToItems(next.messages) : [])]);
       setStaticKey((k) => k + 1);
       setMeter(next.meter());
       setQueued([]);
@@ -457,6 +472,20 @@ export function App({ initial, resumed, makeClient, ext = {} }: AppProps) {
             timeoutS: 30,
           });
           return push({ kind: "shell", command: "git diff", output: r.output || "(no changes)", shared: false, exitCode: r.exitCode });
+        }
+        case "jobs": {
+          const [sub, id] = rest;
+          if (!sub) return notice(formatJobs(agent.jobs.list()));
+          if (sub !== "kill" || !id) return notice("usage: /jobs, /jobs kill ID, /jobs kill all", "warn");
+          if (id === "all") {
+            const ids = agent.jobs.running().map((j) => j.id);
+            for (const j of ids) agent.jobs.kill(j);
+            return notice(ids.length ? `stopping job${ids.length === 1 ? "" : "s"} ${ids.join(", ")}` : "no running jobs");
+          }
+          const job = agent.jobs.kill(id);
+          if (job) return notice(`stopping job ${id} (SIGTERM to process group ${job.pid}, SIGKILL after 3s)`);
+          const known = agent.jobs.get(id);
+          return notice(known ? `job ${id} already ended (${jobStatus(known)})` : `no job ${id}`, "warn");
         }
         case "quit":
         case "exit":
@@ -676,7 +705,12 @@ export function App({ initial, resumed, makeClient, ext = {} }: AppProps) {
       if (key.rightArrow) return setEd(key.meta || key.ctrl ? E.wordRight : E.right);
       if (key.home || (key.ctrl && input === "a")) return setEd(E.home);
       if (key.end || (key.ctrl && input === "e")) return setEd(E.end);
-      if (key.ctrl && input === "b") return setEd(E.left);
+      if (key.ctrl && input === "b") {
+        // While a command runs, Ctrl-B moves it to the background; otherwise it is readline's cursor-left.
+        const job = agent.background();
+        if (job) return flashHint(`moved to the background as job ${job.id} · /jobs`, 3000);
+        return setEd(E.left);
+      }
       if (key.ctrl && input === "f") return setEd(E.right);
       if (key.ctrl && input === "u") return setEd(E.killLineBack);
       if (key.ctrl && input === "k") return setEd(E.killLineFwd);
@@ -714,7 +748,7 @@ export function App({ initial, resumed, makeClient, ext = {} }: AppProps) {
       <Text>
         <Text color="magenta">{spin} </Text>
         <Text>{label}</Text>
-        <Text dimColor>{`  ${runningTool ? formatDuration(Date.now() - tool.start) : elapsed} · Esc to stop`}</Text>
+        <Text dimColor>{`  ${runningTool ? formatDuration(Date.now() - tool.start) : elapsed} · Esc to stop${runningTool && agent.foregroundRunning ? " · Ctrl-B to background" : ""}`}</Text>
       </Text>
     );
   }
@@ -780,7 +814,7 @@ export function App({ initial, resumed, makeClient, ext = {} }: AppProps) {
       )}
       <Box justifyContent="space-between" width={width}>
         <Text dimColor>
-          {`${m.model} · ${agent.config.reasoning_effort} · ctx ${formatTokens(m.contextTokens)}${ctxPct} · ${m.costUsd === null ? "cost ?" : `$${m.costUsd.toFixed(3)}`}`}
+          {`${m.model} · ${agent.config.reasoning_effort} · ctx ${formatTokens(m.contextTokens)}${ctxPct} · ${m.costUsd === null ? "cost ?" : `$${m.costUsd.toFixed(3)}`}${jobsRunning ? ` · ${jobsBadge(jobsRunning)}` : ""}`}
         </Text>
         <Text dimColor>{hint ?? "? shortcuts"}</Text>
       </Box>

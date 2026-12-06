@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 
 export interface BashResult {
   exitCode: number | null;
@@ -6,6 +6,18 @@ export interface BashResult {
   timedOut: boolean;
   aborted: boolean;
   durationMs: number;
+  /** Moved to the background while running (Ctrl-B); the process lives on. */
+  backgrounded?: boolean;
+  /** The background job it became, when backgrounded or started with run_in_background. */
+  jobId?: string;
+}
+
+/** A running foreground command handed over to someone else (see `onStart`). */
+export interface DetachedRun {
+  child: ChildProcess;
+  /** Output printed so far. */
+  output: string;
+  start: number;
 }
 
 /**
@@ -15,7 +27,19 @@ export interface BashResult {
  */
 export function runBash(
   command: string,
-  opts: { cwd: string; timeoutS: number; signal?: AbortSignal; onOutput?: (chunk: string) => void; env?: Record<string, string> },
+  opts: {
+    cwd: string;
+    timeoutS: number;
+    signal?: AbortSignal;
+    onOutput?: (chunk: string) => void;
+    env?: Record<string, string>;
+    /**
+     * Receives `detach`: calling it while the command runs resolves this call
+     * at once (`backgrounded: true`) and hands over the live process, without
+     * the timeout or abort signal attached. Returns null once it has finished.
+     */
+    onStart?: (detach: () => DetachedRun | null) => void;
+  },
 ): Promise<BashResult> {
   const start = Date.now();
   return new Promise((resolve) => {
@@ -70,6 +94,17 @@ export function runBash(
     child.on("error", (err) => {
       output += String(err);
       finish(127);
+    });
+    opts.onStart?.(() => {
+      if (done || !child.pid) return null;
+      done = true;
+      clearTimeout(timer);
+      opts.signal?.removeEventListener("abort", onAbort);
+      child.stdout.off("data", onData);
+      child.stderr.off("data", onData);
+      const durationMs = Date.now() - start;
+      resolve({ exitCode: null, output, timedOut: false, aborted: false, durationMs, backgrounded: true });
+      return { child, output, start };
     });
   });
 }
