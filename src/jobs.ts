@@ -45,6 +45,15 @@ function hookProcessExit(): void {
   }
 }
 
+function groupAlive(pid: number): boolean {
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function killGroup(pid: number, signal: NodeJS.Signals): void {
   try {
     process.kill(-pid, signal);
@@ -163,14 +172,18 @@ export class JobManager {
     return job;
   }
 
-  /** SIGTERM the job's process group, then SIGKILL it if it is still there after `graceMs`. */
+  /**
+   * SIGTERM the job's process group, then SIGKILL it if anything in the group
+   * is still there after `graceMs`. That checks the group, not the shell: the
+   * shell may die at once while a child that handles SIGTERM lives on.
+   */
   kill(id: string, graceMs = 3000): Job | null {
     const job = this.get(id);
     if (!job || job.end !== null) return null;
     job.killed = true;
     killGroup(job.pid, "SIGTERM");
     setTimeout(() => {
-      if (job.end === null) killGroup(job.pid, "SIGKILL");
+      if (groupAlive(job.pid)) killGroup(job.pid, "SIGKILL");
     }, graceMs).unref();
     return job;
   }

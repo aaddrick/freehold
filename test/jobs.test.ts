@@ -78,7 +78,7 @@ test("run_in_background returns at once with job id, log path and process group"
 
   const killed = agent.killJobs();
   assert.deepEqual(killed.map((j) => j.id), ["1"]);
-  await until(() => !alive(job.pid));
+  await until(() => !alive(job.pid), 10_000); // allow for the 3 s SIGKILL grace on slow CI runners
 });
 
 test("a finished job is reported in the next tool result with exit code and tail", async () => {
@@ -264,4 +264,15 @@ test("headless: stopping with jobs running gets one reminder; interactive gets n
   await i.agent.runTurn("go");
   assert.equal(i.requests.length, 2, "interactive sessions keep jobs running after the turn");
   i.agent.killJobs();
+});
+
+test("kill escalates to SIGKILL when a group member outlives the shell", async () => {
+  const dir = fs.mkdtempSync(path.join(home, "jobs-"));
+  const jm = new JobManager(dir, () => {});
+  // The shell exits on SIGTERM; its child ignores SIGTERM and keeps the group alive.
+  const job = jm.start(`bash -c 'trap "" TERM; echo ready; sleep 30' & wait`, { cwd: dir, description: "stubborn" });
+  await until(() => fs.readFileSync(job.logPath, "utf8").includes("ready"));
+  jm.kill(job.id, 300);
+  await until(() => !alive(job.pid), 5000);
+  jm.killAll();
 });
