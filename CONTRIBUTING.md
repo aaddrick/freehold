@@ -35,12 +35,21 @@ npm ci
 npm run dev         # run the TUI from source
 npm run typecheck
 npm test
-npm run test:tui    # drives the real TUI in a pseudo-terminal
+npm run test:uat    # acceptance tests: the built CLI against uat/intents
 npm run build
 ```
 
 CI runs typecheck, both test suites and the build on Ubuntu and macOS with
 Node 22 and 24. A change merges only when all of it passes.
+
+## Intents and acceptance tests
+
+What freehold promises lives in `uat/intents/`, and each intent has black-box
+tests in `uat/` (see [docs/uat.md](docs/uat.md)). When an issue adds or changes
+behavior, its "What should happen" becomes an intent and a test that fails
+before the fix. A failing acceptance test means the code is wrong. To change
+an existing intent or acceptance test, use a commit of its own, without
+`src/`, with an `Intent-change: why` line.
 
 ## Commits
 
