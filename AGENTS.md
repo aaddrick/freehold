@@ -26,6 +26,15 @@ a branch, run the checks in CONTRIBUTING.md, wait for CI to pass, then merge
 into `main`. The file is gitignored. Never create, commit or delete it
 yourself.
 
+## Intents come first
+
+What freehold promises is in `uat/intents/`, each proven by black-box tests
+(see [docs/uat.md](docs/uat.md)). When you work an issue that adds or changes
+behavior, write or update the intent and its acceptance test before the code.
+If an acceptance test fails, fix the code, not the test. Only change an
+existing intent or test when the intended behavior changed. Do it in its own
+commit with an `Intent-change:` line saying why.
+
 ## Report usage on the issue
 
 After the issue you worked on is closed, post a comment on it

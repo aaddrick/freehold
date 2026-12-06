@@ -8,7 +8,8 @@
     "start": "node dist/cli.js",
     "typecheck": "tsc -p . --noEmit",
     "test": "tsx --test test/*.test.ts",
-    "test:tui": "tsx --test test/pty/*.test.ts",
+    "test:uat": "npm run build && node uat/harness/check.mjs intents && tsx --test uat/*.test.ts",
+    "uat:guard": "node uat/harness/check.mjs guard",
     "demo": "tsx test/demo-launch.tsx"
   },
   "license": "MIT",

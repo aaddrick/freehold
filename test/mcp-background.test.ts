@@ -16,7 +16,7 @@ const { mcpProgress, mcpSummary, statusLine } = await import("../src/ui/startup.
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const tsx = path.resolve(here, "../node_modules/.bin/tsx");
-const server = (delayMs = 0) => ({ command: tsx, args: [path.join(here, "fixtures/mcp-server.ts")], env: { MCP_TEST_DELAY_MS: String(delayMs) } });
+const server = (delayMs = 0) => ({ command: tsx, args: [path.join(here, "../uat/harness/mcp-server.ts")], env: { MCP_TEST_DELAY_MS: String(delayMs) } });
 
 function agentFor(mcp: InstanceType<typeof McpManager>, meta = createSession(home, DEFAULT_CONFIG.model)) {
   const fake = fakeClient([() => ({ content: [text("ok")] })]);

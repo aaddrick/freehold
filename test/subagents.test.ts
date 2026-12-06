@@ -5,7 +5,7 @@ import path from "node:path";
 import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { fakeClient, text, bash, tmpHome } from "./helpers.js";
-import { fakeApi } from "./fixtures/fake-api.js";
+import { fakeApi } from "../uat/harness/fake-api.js";
 
 const home = tmpHome();
 const { Agent, meterText } = await import("../src/agent.js");

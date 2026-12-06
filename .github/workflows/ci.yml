@@ -20,5 +20,17 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
-      - run: npm run test:tui
-      - run: npm run build
+      - run: npm run test:uat
+
+  # Changes to existing intents or UAT tests must say why and can't ride along
+  # with a src/ change. See docs/uat.md.
+  acceptance-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - run: node uat/harness/check.mjs guard
+        env:
+          GUARD_BASE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.before || github.event.pull_request.base.sha || '' }}

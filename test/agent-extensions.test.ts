@@ -5,7 +5,7 @@ import path from "node:path";
 import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { tmpHome } from "./helpers.js";
-import { fakeApi } from "./fixtures/fake-api.js";
+import { fakeApi } from "../uat/harness/fake-api.js";
 
 const home = tmpHome();
 const { parseAgentFile, planExtensions, agentExtensionSummary, extensionStatus } = await import("../src/agents.js");
@@ -16,7 +16,7 @@ const { createSession } = await import("../src/session.js");
 const here = path.dirname(fileURLToPath(import.meta.url));
 const tsx = path.resolve(here, "../node_modules/.bin/tsx");
 const cli = path.resolve(here, "../src/cli.tsx");
-const mcpServer = path.join(here, "fixtures/mcp-server.ts");
+const mcpServer = path.join(here, "../uat/harness/mcp-server.ts");
 
 function agentFile(dir: string, name: string, front: string): string {
   fs.mkdirSync(dir, { recursive: true });

@@ -6,7 +6,7 @@ import path from "node:path";
 import { execFile, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { tmpHome } from "./helpers.js";
-import { fakeApi, type Block } from "./fixtures/fake-api.js";
+import { fakeApi, type Block } from "../uat/harness/fake-api.js";
 
 const home = tmpHome();
 const { listSessions } = await import("../src/session.js");
