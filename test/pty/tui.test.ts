@@ -165,7 +165,7 @@ test("a second Ctrl-C after the window doesn't quit", { skip, timeout: 90_000 },
   const t = new Term([], { cwd: p.cwd, home: p.userHome });
   try {
     await t.waitFor("the prompt", () => t.frame().includes(PROMPT));
-    t.send("\x03");
+    t.send("\x03"); // right away: this press must not reach the terminal as SIGINT
     await t.waitFor("the quit hint", () => t.frame().includes("again to quit"));
     await sleep(2500); // the window is 1.5 s
     const mark = t.raw.length;

@@ -257,6 +257,10 @@ async function run(agent: Agent, ext: Extensions, o: { headless: boolean; task?:
     process.stderr.write("interactive mode needs a terminal; use -p for headless runs\n");
     return 2;
   }
+  // Ink turns on raw mode in an effect after its first draw. Until then the
+  // terminal turns Ctrl-C into SIGINT, which would quit on a single press.
+  // Raw mode from here on means an early Ctrl-C waits in stdin as a keypress.
+  process.stdin.setRawMode?.(true);
   const app = render(<App initial={agent} resumed={resumed} makeClient={sdkClient} ext={ext} />, { exitOnCtrlC: false });
   await app.waitUntilExit();
   process.stdout.write(`\nsession ${agent.meta.id} · resume with: freehold --resume ${agent.meta.id}\n`);
