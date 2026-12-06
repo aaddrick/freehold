@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import type { ProviderConfig } from "./providers.js";
 
 export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
 export const EFFORTS: Effort[] = ["low", "medium", "high", "xhigh", "max"];
@@ -27,6 +28,11 @@ export interface Config {
   mcp_servers: Record<string, McpServerConfig>;
   /** Shell hooks run at points in the loop (see README and src/hooks.ts). */
   hooks: HooksConfig;
+  /**
+   * OpenAI-compatible endpoints, used for models named NAME/model. Merged
+   * over the built-in openai, ollama and lmstudio entries.
+   */
+  providers: Record<string, Partial<ProviderConfig>>;
 }
 
 export type McpServerConfig =
@@ -76,6 +82,7 @@ export const DEFAULT_CONFIG: Config = {
   fallbacks: true,
   mcp_servers: {},
   hooks: {},
+  providers: {},
 };
 
 export function homeDir(): string {

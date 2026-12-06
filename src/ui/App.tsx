@@ -9,7 +9,8 @@ import { Box, Static, Text, useApp, useInput, usePaste, useWindowSize } from "in
 import { Agent, formatDuration, formatTokens, type AgentEvent, type Extensions, type Meter, type ModelClient } from "../agent.js";
 import { runBash } from "../bash.js";
 import { EFFORTS, type Config, type Effort } from "../config.js";
-import { MODELS } from "../pricing.js";
+import { costOf, MODELS } from "../pricing.js";
+import { allProviders, providerModels, splitModel } from "../providers.js";
 import { createSession, gitRoot, listSessions, loadMeta, saveMeta, sessionPaths, type SessionMeta } from "../session.js";
 import { HOOK_EVENTS } from "../config.js";
 import { discoverSkills, skillInvocation } from "../skills.js";
@@ -328,10 +329,12 @@ export function App({ initial, resumed, makeClient, ext = {} }: AppProps) {
   );
 
   const pickModel = useCallback(() => {
+    const models = [...MODELS, ...providerModels(allProviders(agent.config.providers))];
+    if (!models.includes(agent.config.model)) models.push(agent.config.model);
     setPicker({
       title: "Model",
-      options: MODELS.map((m) => ({ label: m, value: m, hint: m === agent.config.model ? "current" : undefined })),
-      initial: Math.max(0, MODELS.indexOf(agent.config.model)),
+      options: models.map((m) => ({ label: m, value: m, hint: m === agent.config.model ? "current" : undefined })),
+      initial: Math.max(0, models.indexOf(agent.config.model)),
       onSelect: (m: string) => {
         agent.config.model = m;
         agent.meta.model = m;
@@ -354,10 +357,16 @@ export function App({ initial, resumed, makeClient, ext = {} }: AppProps) {
           return;
         case "model":
           if (arg) {
+            try {
+              splitModel(arg, allProviders(agent.config.providers));
+            } catch (err) {
+              return notice((err as Error).message, "warn");
+            }
             agent.config.model = arg;
             agent.meta.model = arg;
             saveMeta(agent.meta);
-            notice(`model: ${arg}${MODELS.includes(arg) ? "" : " (not in the price table: cost will show as unknown)"}`);
+            const priced = costOf(arg, { input_tokens: 0, output_tokens: 0 }, agent.config.providers) !== null;
+            notice(`model: ${arg}${priced ? "" : " (not in the price table: cost will show as unknown)"}`);
           } else pickModel();
           return;
         case "effort":
