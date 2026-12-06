@@ -1,0 +1,49 @@
+# Contributing to freehold
+
+Changes to freehold start as GitHub issues and land through CI: a branch, all
+checks green, then a merge into `main`. Nothing is pushed straight to `main`.
+
+## Writing an issue
+
+Say what's wrong and what you want instead. Leave the fix to whoever picks it up.
+
+- **Title:** the behavior, in plain words. "Esc doesn't stop a running
+  sub-agent", not "Fix abort handling".
+- **What happens now:** what you did and what you saw. Include the command,
+  error or output.
+- **What should happen:** the behavior you want.
+- **Keep it short.** A few sentences is usually enough.
+- **Don't solve it.** No proposed fix, design or code.
+- **One problem per issue.** Search open issues first and comment on a match
+  instead of filing a duplicate.
+
+An illustrative example:
+
+> **`/jobs` buries running jobs under finished ones**
+>
+> After a long session `/jobs` lists dozens of finished jobs, and the two still
+> running are hard to find.
+>
+> Running jobs should be listed first.
+
+## Development
+
+Needs Node 22 or newer, and python3 for the TUI tests.
+
+```sh
+npm ci
+npm run dev         # run the TUI from source
+npm run typecheck
+npm test
+npm run test:tui    # drives the real TUI in a pseudo-terminal
+npm run build
+```
+
+CI runs typecheck, both test suites and the build on Ubuntu and macOS with
+Node 22 and 24. A change merges only when all of it passes.
+
+## Commits
+
+Start the subject with the area, then say what changed:
+`Jobs: SIGKILL the process group if any member outlives SIGTERM`. Keep each
+commit to one change, and put `Fixes #N` in the body when it closes an issue.
