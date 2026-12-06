@@ -65,8 +65,10 @@ export function statusLine(
     }
     case "connected": {
       const n = s.tools.length;
+      const w = s.warnings?.length ?? 0;
+      const warn = w ? c.yellow(` ⚠ ${w} warning${w === 1 ? "" : "s"}`) : "";
       const late = s.excluded ? c.yellow(" connected after the tool list was fixed; not used this session") : "";
-      return `  ${s.excluded ? c.yellow("○") : c.green("✓")} ${name}  ${n} tool${n === 1 ? "" : "s"} ${c.dim(secs(s.ms))}${late}`;
+      return `  ${s.excluded ? c.yellow("○") : c.green("✓")} ${name}  ${n} tool${n === 1 ? "" : "s"} ${c.dim(secs(s.ms))}${warn}${late}`;
     }
     case "failed":
       return `  ${c.red("✗")} ${name}  ${c.red(s.error ?? "failed")} ${c.dim(secs(s.ms))}${s.log ? c.dim(`  log: ${tildify(s.log)}`) : ""}`;
@@ -119,6 +121,7 @@ export class StartupProgress {
     if (this.tty) return this.draw();
     if (s.state === "failed" || (s.state === "connected" && !this.quiet)) {
       this.out.write(`${statusLine(s, { nameWidth: this.nameWidth, frame: 0, now: Date.now(), timeoutMs: this.timeoutMs, color: false })}\n`);
+      if (!this.quiet) for (const w of s.warnings ?? []) this.out.write(`    ⚠ ${w}\n`);
     }
   }
 
@@ -163,22 +166,29 @@ export function mcpSummary(status: McpServerStatus[]): { text: string; level: "i
   const tools = ok.reduce((n, s) => n + s.tools.length, 0);
   const parts = [`MCP: ${ok.length}/${status.length - status.filter((s) => s.state === "disabled").length} servers connected, ${tools} tool${tools === 1 ? "" : "s"}`];
   for (const f of failed) parts.push(`✗ ${f.name}: ${f.error}${f.log ? ` (log: ${tildify(f.log)})` : ""}`);
+  const warned = ok.flatMap((s) => (s.warnings ?? []).map((w) => `⚠ ${s.name}: ${w}`));
+  parts.push(...warned);
   for (const l of late) parts.push(`○ ${l.name}: connected after the tool list was fixed; not used this session`);
-  if (failed.length || late.length) parts.push("/mcp for details");
-  return { text: parts.join("\n"), level: failed.length || late.length ? "warn" : "info" };
+  const notable = failed.length || warned.length || late.length;
+  if (notable) parts.push("/mcp for details");
+  return { text: parts.join("\n"), level: notable ? "warn" : "info" };
 }
 
 /**
  * Compact progress for servers still starting, e.g.
- * "MCP 2/4 · slow starting… 3.1s, docs listing tools… 1.2s". Null when none are.
+ * "MCP 2/4 · ⚠ 1 warning · slow starting… 3.1s, docs listing tools… 1.2s".
+ * Null when none are.
  */
 export function mcpProgress(status: McpServerStatus[], now: number): string | null {
   const starting = status.filter((s) => s.state === "connecting" || s.state === "listing");
   if (starting.length === 0) return null;
   const total = status.filter((s) => s.state !== "disabled").length;
+  const failed = status.filter((s) => s.state === "failed").length;
+  const warnings = status.reduce((n, s) => n + (s.state === "connected" ? (s.warnings?.length ?? 0) : 0), 0);
   const each = starting.map((s) => {
     const what = s.state === "connecting" ? "starting…" : "listing tools…";
     return `${s.name} ${what} ${secs(now - (s.startedAt ?? now))}${s.excluded ? " (skipped)" : ""}`;
   });
-  return `MCP ${total - starting.length}/${total} · ${each.join(", ")}`;
+  const notes = [failed ? `✗ ${failed} failed` : "", warnings ? `⚠ ${warnings} warning${warnings === 1 ? "" : "s"}` : ""].filter(Boolean);
+  return [`MCP ${total - starting.length}/${total}`, ...notes, each.join(", ")].join(" · ");
 }

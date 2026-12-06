@@ -9,9 +9,10 @@ import { McpManager } from "./mcp.js";
 import { StartupProgress } from "./ui/startup.js";
 import { EFFORTS, loadConfig, type Config, type Effort } from "./config.js";
 import { createSession, gitRoot, listSessions, loadMeta, type SessionMeta } from "./session.js";
-import { agentMcpServers, agentOverrides, discoverAgents, resolveAgent, type AgentDefinition } from "./agents.js";
-import { childCost, lineageFromEnv } from "./subagent.js";
+import { agentExtensionSummary, agentOverrides, discoverAgents, missingServersText, planExtensions, resolveAgent, type AgentDefinition, type ExtensionPlan } from "./agents.js";
+import { alive, childCost, exhausted, lineageFromEnv } from "./subagent.js";
 import { App } from "./ui/App.js";
+import { killAllJobs } from "./jobs.js";
 
 const USAGE = `freehold — a FreeHand-style terminal coding agent
 
@@ -95,7 +96,10 @@ async function main(): Promise<number> {
   if (!headless && args.positionals[0] === "agents") {
     const defs = discoverAgents(cwd, gitRoot(cwd));
     if (!defs.length) process.stdout.write("no agent definitions (put NAME.md files in .freehold/agents, .claude/agents, or ~/.freehold/agents)\n");
-    for (const d of defs) process.stdout.write(`${d.name}${d.description ? ` — ${d.description}` : ""}\n  ${d.path}\n`);
+    for (const d of defs) {
+      const ext = agentExtensionSummary(d);
+      process.stdout.write(`${d.name}${d.description ? ` — ${d.description}` : ""}\n  ${d.path}${ext ? `\n  ${ext}` : ""}\n`);
+    }
     return 0;
   }
   if (!headless && args.positionals.length) {
@@ -123,7 +127,7 @@ async function main(): Promise<number> {
     process.stderr.write(`freehold: sub-agent depth limit reached (max_agent_depth ${base.max_agent_depth}); do this task in the current session\n`);
     return 3;
   }
-  if (lineage.budgetUsd !== null && lineage.budgetUsd <= 0) {
+  if ((lineage.budgetUsd !== null && lineage.budgetUsd <= 0) || exhausted(lineage.budgets)) {
     process.stderr.write("freehold: the parent session's max_cost_usd is used up; not starting a sub-agent\n");
     return 3;
   }
@@ -155,7 +159,6 @@ async function main(): Promise<number> {
     }
   }
   const config = loadConfig({ ...(definition ? agentOverrides(definition) : {}), ...overrides });
-  if (lineage.budgetUsd !== null) config.max_cost_usd = Math.min(config.max_cost_usd ?? Infinity, lineage.budgetUsd);
   const quiet = !!v.quiet || (headless && !!lineage.parent && !v.json);
 
   const resumed = !!meta;
@@ -168,18 +171,36 @@ async function main(): Promise<number> {
     depth: lineage.parent ? lineage.depth : undefined,
     agent: agentRef,
   });
+  const plan = planExtensions(definition, config, { noMcp: !!v["no-mcp"], noHooks: !!v["no-hooks"] });
+  // The TUI shows this as a notice in the scrollback instead.
+  if (plan.missing.length && headless) process.stderr.write(`! ${missingServersText(definition!, plan.missing)}\n`);
   const ext = await startExtensions(config, sessionCwd, {
-    mcp: !v["no-mcp"],
-    hooks: !v["no-hooks"] && (definition?.hooks ?? true),
+    plan,
     definition,
     quiet,
     // Interactive: the TUI comes up at once and shows the servers connecting.
     background: !headless && !!process.stdin.isTTY,
   });
   const agent = new Agent(meta, config, sdkClient(), ext);
+  // A sub-agent obeys its own max_cost_usd and, live, every budget above it.
+  if (lineage.parent && meta.parent === lineage.parent) agent.ancestorBudgets = lineage.budgets;
+  // Its sub-agents run in their own process groups, so killing this one (Esc
+  // in the parent) does not reach them: they stop on their own when it's gone.
+  const ppid = lineage.parentPid;
+  const watch: NodeJS.Timeout | null = ppid
+    ? setInterval(() => {
+        if (alive(ppid)) return;
+        clearInterval(watch!);
+        process.stderr.write("freehold: parent process is gone; stopping\n");
+        agent.stop();
+        setTimeout(() => process.exit(130), 3000).unref();
+      }, 500).unref()
+    : null;
   try {
     return await run(agent, ext, { headless, task, json: !!v.json, resumed, quiet });
   } finally {
+    killAllJobs();
+    if (watch) clearInterval(watch);
     await Promise.race([ext.mcp?.close(), new Promise((r) => setTimeout(r, 2000))]);
   }
 }
@@ -187,13 +208,12 @@ async function main(): Promise<number> {
 async function startExtensions(
   config: Config,
   cwd: string,
-  o: { mcp: boolean; hooks: boolean; definition?: AgentDefinition; quiet: boolean; background: boolean },
+  o: { plan: ExtensionPlan; definition?: AgentDefinition; quiet: boolean; background: boolean },
 ): Promise<Extensions> {
-  const ext: Extensions = { hooks: new Hooks(o.hooks ? config.hooks : {}), definition: o.definition };
-  const { servers: configs, missing } = agentMcpServers(o.definition, config.mcp_servers ?? {});
-  if (missing.length) process.stderr.write(`! agent ${o.definition!.name} wants MCP servers that aren't configured: ${missing.join(", ")}\n`);
+  const ext: Extensions = { hooks: new Hooks(o.plan.hooks ? config.hooks : {}), definition: o.definition, plan: o.plan };
+  const configs = o.plan.servers;
   const servers = Object.keys(configs);
-  if (!o.mcp || servers.length === 0) return ext;
+  if (servers.length === 0) return ext;
   ext.mcp = new McpManager(configs);
   const timeoutMs = McpManager.DEFAULT_TIMEOUT_MS;
   if (o.background) {
@@ -266,7 +286,11 @@ async function runHeadless(agent: Agent, task: string, json: boolean, quiet = fa
         err(`● ${e.description}`);
         break;
       case "tool_end":
-        if (e.result.exitCode !== 0) err(`  ✗ exit ${e.result.exitCode}`);
+        if (e.result.jobId) err(`  ↳ background job ${e.result.jobId}`);
+        else if (e.result.exitCode !== 0) err(`  ✗ exit ${e.result.exitCode}`);
+        break;
+      case "job":
+        if (e.state === "finished") err(`● job ${e.job.id} finished (${e.job.signal ?? `exit ${e.job.exitCode}`})`);
         break;
       case "context_edit":
         err(`✎ context edited (${e.note})`);
@@ -296,6 +320,11 @@ async function runHeadless(agent: Agent, task: string, json: boolean, quiet = fa
   process.on("SIGINT", onSig);
   const end = await agent.runTurn(task);
   process.off("SIGINT", onSig);
+  // Nobody is left to hear about background jobs once the final turn ends.
+  const killed = agent.killJobs();
+  if (killed.length) {
+    err(`! killed ${killed.length} background job${killed.length === 1 ? "" : "s"} still running: ${killed.map((j) => `${j.id} (${j.description || j.command})`).join(", ")}`);
+  }
   if (json) {
     out({ type: "result", reason: end.reason, text: finalText, meter: agent.meter() });
   } else {

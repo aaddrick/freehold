@@ -18,7 +18,7 @@ export function ToolGroup({ calls, live }: { calls: ToolCall[]; live?: boolean }
           <Text>
             <Text color={c.failed ? "red" : "gray"}>{c.failed ? "✗ " : "✓ "}</Text>
             <Text dimColor={!c.failed}>{c.description}</Text>
-            {c.failed ? <Text color="red">{` · ${c.status}`}</Text> : null}
+            {c.failed ? <Text color="red">{` · ${c.status}`}</Text> : c.status.startsWith("background") ? <Text color="cyan">{` · ${c.status}`}</Text> : null}
           </Text>
           {c.failed && c.output.trim() ? (
             <Box paddingLeft={2} flexDirection="column">

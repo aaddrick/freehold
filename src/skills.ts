@@ -36,6 +36,11 @@ export function parseFrontMatter(src: string): { data: Record<string, string>; b
       const block: string[] = [];
       while (i + 1 < lines.length && /^\s+\S|^\s*$/.test(lines[i + 1]!)) block.push(lines[++i]!.trim());
       value = block.join(value.startsWith(">") ? " " : "\n").trim();
+    } else if (value === "" && /^\s*-\s/.test(lines[i + 1] ?? "")) {
+      // A YAML-style list ("key:" then "- item" lines) becomes "a, b".
+      const items: string[] = [];
+      while (i + 1 < lines.length && /^\s*-\s/.test(lines[i + 1]!)) items.push(lines[++i]!.replace(/^\s*-\s+/, "").trim().replace(/^(["'])(.*)\1$/, "$2"));
+      value = items.join(", ");
     } else if (/^(["']).*\1$/.test(value)) {
       value = value.slice(1, -1);
     }

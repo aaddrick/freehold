@@ -12,6 +12,16 @@ meter**, and let it decide everything else.
   shown to you) and an optional `timeout_s` (default 120 s). Each command runs
   in its own process group, so Esc or a timeout kills the whole tree. Jobs the
   model detaches with `&` or `nohup` don't hold the turn open.
+- **Background jobs.** With `run_in_background: true` the call returns at once
+  with a job id, the log file (`~/.freehold/sessions/<id>/jobs/<n>.log`,
+  stdout and stderr) and the process group id. The model checks on the job with
+  `tail` and stops it with `kill -TERM -PGID`. When a job ends, the model gets
+  a note with its exit code, run time and last lines, along with its next tool
+  result or your next message. A job that ends while the model is idle does not
+  start a turn. `Ctrl-B` moves the running command to the background, and the
+  model gets the same result. The footer shows how many are running. Jobs are
+  killed when freehold exits, on `/new` or `/resume`, and when a headless
+  run's final turn ends (it says so on stderr).
 - **Memory.** The model's whole context is
   `~/.freehold/sessions/<id>/transcript.json`, and the system prompt tells the
   model where it is. The model can prune or summarize it with the shell, and
@@ -30,8 +40,17 @@ ant auth login        # or: export ANTHROPIC_API_KEY=...
 npm run dev           # interactive TUI in the current folder
 npm run demo          # the TUI against a scripted fake model: no API key, no cost
 npm test
+npm run test:tui      # drives the real TUI in a pseudo-terminal (needs python3)
 npm run build && node dist/cli.js --help
 ```
+
+`npm run test:tui` runs the CLI in a pty through a small python3 helper
+(`test/fixtures/run-in-pty.py`, no native modules) and checks what you'd see:
+Ctrl-C clearing the input and quitting, the MCP startup display with fast,
+slow and failing servers, and Ctrl-C during MCP startup. It makes no network
+calls and skips itself when python3 is missing. CI
+(`.github/workflows/ci.yml`) runs typecheck, both test suites and the build on
+Ubuntu and macOS with Node 22 and 24.
 
 ```
 freehold                      new session here
@@ -52,13 +71,15 @@ history; `↑` on an empty input while working takes back a queued message.
 text; `Ctrl-C` on an idle prompt clears the input, and `Ctrl-C` twice within
 1.5 s quits. `Esc Esc` clears the input. `Ctrl-O` shows the full output of the running
 or last command. `Ctrl-G` edits the input in `$EDITOR`. `Alt-P` switches model.
-`Ctrl-L` redraws. `Ctrl-D` quits. `?` lists all of this.
+`Ctrl-B` moves the running command to the background (otherwise it moves the
+cursor left). `Ctrl-L` redraws. `Ctrl-D` quits. `?` lists all of this.
 
 `!cmd` runs a command and shares its output with the model; `!!cmd` runs it
 without sharing. Slash commands: `/model`, `/effort`, `/thinking`, `/context`
 (opens the transcript in `$EDITOR`), `/status`, `/resume` (`Ctrl-A` all
 folders, `Ctrl-D` moves a session to `~/.freehold/trash`), `/new`, `/rename`,
-`/copy`, `/export`, `/diff`, `/mcp`, `/skills`, `/hooks`, `/help`, `/quit`.
+`/copy`, `/export`, `/diff`, `/jobs` (background jobs and their status;
+`/jobs kill ID` or `/jobs kill all` sends SIGTERM to the process group, then SIGKILL after 3 s), `/mcp`, `/skills`, `/hooks`, `/help`, `/quit`.
 `/<skill> [args]` runs a skill. An unknown `/word` is never sent to the model.
 
 ## Config
@@ -89,14 +110,29 @@ gets 20 s; a failure's reason includes the last thing the server printed to
 stderr. In the TUI they connect in the background: the session opens at once,
 a line under the footer shows progress (`MCP 1/2 · slow starting… 3.1s`), and
 `/mcp` has the per-server details. When all have settled you get a summary
-(with any failures) in the scrollback. You can type right away. Your first
-message waits for servers still starting ("Waiting for MCP servers: …");
-`Esc`/`Ctrl-C` skips them, and they're left out of the session. This applies
-to resumed sessions too. Headless runs (`-p`) wait for all servers before
-starting, with a live line per server on stderr. Their tools are offered to
-the model as `mcp__<server>__<tool>` next to `bash`. The tool list is fixed at
-the first model call and then stays fixed for the session so the prompt cache
-stays warm: a server that connects later is not added (`/mcp` says so). A
+(with any failures and warnings) in the scrollback. You can type right away.
+Your first message waits for servers still starting ("Waiting for MCP servers:
+…"); `Esc`/`Ctrl-C` skips them, and they're left out of the session. This
+applies to resumed sessions too. Headless runs (`-p`) wait for all servers
+before starting, with a live line per server on stderr. Their tools are
+offered to the model as `mcp__<server>__<tool>` next to `bash`. The tool list
+is fixed at the first model call and then stays fixed for the session so the
+prompt cache stays warm: a server that connects later is not added (`/mcp`
+says so).
+Names are cut to `[a-zA-Z0-9_-]` and 64 characters. When that changes a name,
+or two tools in the session would end up with the same one, an 8-character
+hash of the original server and tool name is added
+(`mcp__docs__search_v2_1a2b3c4d`), so names stay unique and stay the same from
+run to run with the same servers. A tool whose input
+schema can't be used (it must be a JSON object with `type: "object"`; a missing
+`type` is filled in) is skipped with a warning shown at startup and in `/mcp`,
+and the server's other tools still work. The API rejects `allOf`/`anyOf`/`oneOf`
+at the top of a schema (zod unions produce them), so they are flattened into
+one object: `allOf` branches are merged; `anyOf`/`oneOf` branches' properties
+are combined, only keys every branch requires stay required, and the tool
+description gets a line listing each alternative's required keys. The server
+still validates the call. A branch that isn't an object schema skips the tool. Tool descriptions are capped at 4000
+characters. A
 server that fails to start is reported and skipped. Stdio servers' stderr goes
 to `~/.freehold/mcp-logs/<server>.log`. `type` is `stdio` (default with
 `command`), `http` (streamable HTTP, default with `url`), or `sse`. `${VAR}` in
@@ -158,8 +194,24 @@ The folders are searched like skills: `~/.claude/agents`, `~/.freehold/agents`,
 then `.claude/agents` and `.freehold/agents` from the repo root down. Claude
 Code agent files work. The body is added to the system prompt. Front matter
 can set `name`, `description`, `model` (an id, `opus`/`sonnet`/`haiku`, or
-`inherit`), `effort`, `max_turns`, `max_cost_usd`, `mcp` (`true`, `false`, or a
-list of server names) and `hooks` (`false` to skip them).
+`inherit`), `effort`, `max_turns`, `max_cost_usd`, `mcp` and `hooks`:
+
+```
+---
+name: reviewer
+description: Reviews a diff for bugs
+model: sonnet
+mcp: github, docs   # true (default): all servers · false: none · a list: only these
+hooks: false        # true (default) or false
+---
+```
+
+The `mcp` list can also be written `[github, docs]` or as a YAML list
+(`mcp:` then `- github` lines). A name that isn't in `mcp_servers` gets a
+warning and is skipped. `--no-mcp` and `--no-hooks` win over the definition:
+they turn things off even when it asks for them. `freehold agents` and
+`/agents` show a definition's `mcp`/`hooks` when they aren't the defaults, and
+`/status` shows what the current session actually started and why.
 
 ```
 freehold --agent reviewer                  # interactive, as reviewer
@@ -173,20 +225,41 @@ A resumed session keeps its agent. Flags (`--model`, `--effort`,
 **Sub-agents** are plain `freehold -p` runs started from a session's shell.
 There's no special tool. The system prompt tells the model about it, and its
 first message lists the agent definitions. Commands a session runs get
-`FREEHOLD_PARENT_SESSION`, `FREEHOLD_DEPTH` and `FREEHOLD_BUDGET_USD`, so a
-`freehold` among them:
+`FREEHOLD_PARENT_SESSION`, `FREEHOLD_DEPTH`, `FREEHOLD_PARENT_PID`,
+`FREEHOLD_BUDGETS` and `FREEHOLD_BUDGET_USD`, so a `freehold` among them:
 
 - is quiet: only its final reply on stdout and one `done` line on stderr
   (`--quiet` does this anywhere);
-- counts its cost, its own sub-agents included, in the parent's meter and
-  against the parent's `max_cost_usd`. It refuses to start once that's used up.
-  Parallel children each get the remainder at their start, so they can overshoot
-  a little; the parent still stops at its next step;
+- counts its cost in the parent's meter, and in every session above that.
+  After each step it writes its own spend to its parent's session folder. Totals
+  are summed down the tree when they're read, so each step counts once, even if
+  a middle agent was killed;
+- obeys every budget: its own `max_cost_usd` (from `--max-cost`, its definition
+  or `config.json`) covers it and its sub-agents, and each ancestor's covers
+  that ancestor's whole tree. All of them are checked against live spend before
+  every model call. In effect it gets the smaller of its own limit and what is
+  left above it. It refuses to start once any of them is used up.
+  Parallel agents share one budget. A step that has already started finishes,
+  so the total can go over by at most one step per agent that is running
+  at that moment;
+- stops itself when its parent process is gone. Esc or a command timeout kills
+  a sub-agent's process group, but not its own sub-agents, which run in their
+  own groups. A killed agent keeps the spend of every step it finished; only the
+  step in flight goes unrecorded. `FREEHOLD_BUDGET_USD` just tells it what was
+  left when it started;
 - refuses to start past `max_agent_depth` (default 2; 0 turns sub-agents off);
 - is left out of `-c`, `/resume` and `freehold sessions`
   (`freehold sessions --subagents` shows them). Deleting a session in
   `/resume` deletes its sub-agents too.
 
+Sub-agents get the same extensions as any other run: all configured MCP
+servers and all hooks, unless their definition or `--no-mcp`/`--no-hooks` say
+otherwise. Hooks stay on on purpose. They are often safety guards (a
+`PreToolUse` hook that blocks some commands), and turning them off in children
+by default would let a session get around them by delegating. (A model can
+still pass `--no-hooks` itself; if that matters, have a `PreToolUse` hook
+block it.) To slim down a
+sub-agent, set `mcp:` (and, if you're sure, `hooks: false`) in its definition.
 `--no-hooks` and `--no-mcp` work for any run.
 
 ## Notes

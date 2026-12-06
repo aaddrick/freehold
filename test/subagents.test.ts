@@ -71,9 +71,12 @@ test("system prompt: sub-agent paragraph, depth, definition", () => {
 });
 
 test("lineage env, cost roll-up, budget, and hidden child sessions", async () => {
-  assert.deepEqual(lineageFromEnv({}), { parent: null, depth: 0, budgetUsd: null });
-  assert.deepEqual(lineageFromEnv({ FREEHOLD_PARENT_SESSION: "p1", FREEHOLD_DEPTH: "2", FREEHOLD_BUDGET_USD: "0.5" }), { parent: "p1", depth: 2, budgetUsd: 0.5 });
-  assert.deepEqual(childEnv("p1", 0, null), { FREEHOLD_PARENT_SESSION: "p1", FREEHOLD_DEPTH: "1" });
+  assert.deepEqual(lineageFromEnv({}), { parent: null, depth: 0, budgetUsd: null, budgets: [], parentPid: null });
+  assert.deepEqual(
+    lineageFromEnv({ FREEHOLD_PARENT_SESSION: "p1", FREEHOLD_DEPTH: "2", FREEHOLD_BUDGET_USD: "0.5", FREEHOLD_BUDGETS: "p0:2,p1:0.75", FREEHOLD_PARENT_PID: "42" }),
+    { parent: "p1", depth: 2, budgetUsd: 0.5, budgets: [{ session: "p0", limitUsd: 2 }, { session: "p1", limitUsd: 0.75 }], parentPid: 42 },
+  );
+  assert.deepEqual(childEnv("p1", 0, [], 42), { FREEHOLD_PARENT_SESSION: "p1", FREEHOLD_DEPTH: "1", FREEHOLD_PARENT_PID: "42" });
 
   const cwd = fs.realpathSync(fs.mkdtempSync(path.join(home, "roll-")));
   const parent = createSession(cwd, DEFAULT_CONFIG.model);
@@ -84,17 +87,18 @@ test("lineage env, cost roll-up, budget, and hidden child sessions", async () =>
   assert.match(result, new RegExp(`FREEHOLD_PARENT_SESSION=${parent.id}`));
   assert.match(result, /FREEHOLD_DEPTH=1/);
   assert.match(result, /FREEHOLD_BUDGET_USD=0\.99/);
+  assert.match(result, new RegExp(`FREEHOLD_BUDGETS=${parent.id}:1\\b`));
 
   // Two children report; the parent's meter and budget include them.
   const kid = createSession(cwd, DEFAULT_CONFIG.model, { parent: parent.id, depth: 1, agent: "helper" });
-  reportToParent(parent.id, kid.id, { costUsd: 0.25 });
-  reportToParent(parent.id, "other", { costUsd: 0.5, done: true });
+  reportToParent(parent.id, kid.id, { ownUsd: 0.25 });
+  reportToParent(parent.id, "other", { ownUsd: 0.5, done: true });
   assert.equal(childCost(parent.id), 0.75);
   const m = agent.meter();
   assert.equal(m.subagentCostUsd, 0.75);
   assert.match(meterText(m), /\(sub-agents \$0\.7500\)/);
   assert.ok(Number(agent.commandEnv().FREEHOLD_BUDGET_USD) < 0.25);
-  reportToParent(parent.id, "big", { costUsd: 1 });
+  reportToParent(parent.id, "big", { ownUsd: 1 });
   const before = fake.requests.length;
   const end = await agent.runTurn("more");
   assert.equal(end.reason, "limit");
@@ -126,7 +130,7 @@ test("end to end: a session starts a sub-agent with --agent through its shell", 
   });
   try {
     const env = { ANTHROPIC_BASE_URL: api.url, ANTHROPIC_API_KEY: "test", HOME: userHome, FREEHOLD_HOME: home };
-    for (const k of ["FREEHOLD_PARENT_SESSION", "FREEHOLD_DEPTH", "FREEHOLD_BUDGET_USD"]) delete process.env[k];
+    for (const k of ["FREEHOLD_PARENT_SESSION", "FREEHOLD_DEPTH", "FREEHOLD_BUDGET_USD", "FREEHOLD_BUDGETS", "FREEHOLD_PARENT_PID"]) delete process.env[k];
     const r = await run(["-p", "delegate a greeting", "--max-cost", "5"], env, proj);
     assert.equal(r.code, 0, r.stderr);
     assert.match(r.stdout, /parent got: child says hi/);

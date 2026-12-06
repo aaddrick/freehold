@@ -16,7 +16,7 @@ const { mcpProgress, mcpSummary, statusLine } = await import("../src/ui/startup.
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const tsx = path.resolve(here, "../node_modules/.bin/tsx");
-const server = (delayMs = 0) => ({ command: tsx, args: [path.join(here, "fixtures/mcp-server.ts")], env: { FIXTURE_DELAY_MS: String(delayMs) } });
+const server = (delayMs = 0) => ({ command: tsx, args: [path.join(here, "fixtures/mcp-server.ts")], env: { MCP_TEST_DELAY_MS: String(delayMs) } });
 
 function agentFor(mcp: InstanceType<typeof McpManager>, meta = createSession(home, DEFAULT_CONFIG.model)) {
   const fake = fakeClient([() => ({ content: [text("ok")] })]);
@@ -145,5 +145,58 @@ test("servers that start after the list is fixed are left out", { timeout: 30_00
     assert.deepEqual(mcp.tools(), []);
   } finally {
     await mcp.close();
+  }
+});
+
+test("tool names are assigned over the servers in the session and can't change after the freeze", { timeout: 30_000 }, async () => {
+  const messy = path.join(here, "fixtures/mcp-messy-server.ts");
+  // "a__b" + "c" and "a" + "b__c" both make mcp__a__b__c: hashed only when both are in the session.
+  const configs = (slowMs: number) => ({
+    a__b: { command: tsx, args: [messy, "c"] },
+    a: { command: tsx, args: [messy, "b__c"], env: { MCP_TEST_DELAY_MS: String(slowMs) } },
+  });
+
+  // Skipped server: no clash in the session, so the plain name is used, and it stays.
+  const mcp = new McpManager(configs(3000));
+  const connecting = mcp.connect({ cwd: home });
+  try {
+    const { agent, requests } = agentFor(mcp);
+    agent.on((e) => e.type === "mcp_wait" && setTimeout(() => agent.skipMcpWait(), 50));
+    await new Promise<void>((r) => {
+      const off = mcp.subscribe((s) => s.name === "a__b" && s.state === "connected" && (off(), r()));
+    });
+    await agent.runTurn("hi");
+    const before = toolNames(requests[0]);
+    assert.ok(before.includes("mcp__a__b__c"));
+    assert.ok(mcp.status.find((s) => s.name === "a__b")!.warnings?.length, "the messy server's schema warnings are kept");
+    assert.match(mcpProgress(mcp.status, Date.now())!, /^MCP 1\/2 · ⚠ \d+ warnings · a starting…/);
+    await connecting; // "a" connects now; its clashing name must not rename anything
+    assert.deepEqual(["bash", ...mcp.tools().map((t) => t.name)], before);
+    assert.deepEqual(mcp.describe("mcp__a__b__c"), { server: "a__b", tool: "c" });
+    await agent.runTurn("again");
+    assert.deepEqual(toolNames(requests[1]), before);
+  } finally {
+    await mcp.close();
+  }
+
+  // Both in the session: the clash is hashed on both sides, the same as a blocking start.
+  const both = new McpManager(configs(500));
+  const bg = both.connect({ cwd: home });
+  try {
+    const { agent, requests } = agentFor(both);
+    await agent.runTurn("hi");
+    const names = toolNames(requests[0]);
+    assert.ok(!names.includes("mcp__a__b__c"));
+    assert.equal(names.filter((n: string) => n.startsWith("mcp__a__b__c_")).length, 2);
+    await bg;
+    const blocking = new McpManager(configs(0));
+    await blocking.connect({ cwd: home });
+    try {
+      assert.deepEqual(["bash", ...blocking.tools().map((t) => t.name)], names, "names depend only on the set of servers");
+    } finally {
+      await blocking.close();
+    }
+  } finally {
+    await both.close();
   }
 });
