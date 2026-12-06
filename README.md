@@ -39,6 +39,7 @@ meter**, and let it decide everything else.
 ```sh
 npm install
 ant auth login        # or: export ANTHROPIC_API_KEY=...
+                      # (or -m ollama/MODEL, openai/MODEL: see docs/providers.md)
 npm run dev           # interactive TUI in the current folder
 npm run demo          # the TUI against a scripted fake model: no API key, no cost
 ```

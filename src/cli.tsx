@@ -28,7 +28,7 @@ Usage
   freehold agents             list agent definitions
 
 Options
-  -m, --model ID              model (default claude-opus-5-5)
+  -m, --model ID              model (default claude-opus-5-5; NAME/model for openai, ollama, ...)
   -e, --effort LEVEL          ${EFFORTS.join("|")}
   -C, --cwd DIR               working folder
   -a, --agent NAME|FILE       run as an agent definition (agents/NAME.md)
@@ -39,7 +39,7 @@ Options
   --max-cost USD              stop when the session costs this much
   -h, --help
 
-Credentials: ant auth login (or set ANTHROPIC_API_KEY). Data lives in ~/.freehold (FREEHOLD_HOME).`;
+Credentials: ant auth login (or set ANTHROPIC_API_KEY); OPENAI_API_KEY for openai/ models. Data lives in ~/.freehold (FREEHOLD_HOME).`;
 
 async function readStdin(): Promise<string> {
   const chunks: Buffer[] = [];
@@ -181,7 +181,7 @@ async function main(): Promise<number> {
     // Interactive: the TUI comes up at once and shows the servers connecting.
     background: !headless && !!process.stdin.isTTY,
   });
-  const agent = new Agent(meta, config, sdkClient(), ext);
+  const agent = new Agent(meta, config, sdkClient(config.providers), ext);
   // A sub-agent obeys its own max_cost_usd and, live, every budget above it.
   if (lineage.parent && meta.parent === lineage.parent) agent.ancestorBudgets = lineage.budgets;
   // Its sub-agents run in their own process groups, so killing this one (Esc
@@ -261,7 +261,7 @@ async function run(agent: Agent, ext: Extensions, o: { headless: boolean; task?:
   // terminal turns Ctrl-C into SIGINT, which would quit on a single press.
   // Raw mode from here on means an early Ctrl-C waits in stdin as a keypress.
   process.stdin.setRawMode?.(true);
-  const app = render(<App initial={agent} resumed={resumed} makeClient={sdkClient} ext={ext} />, { exitOnCtrlC: false });
+  const app = render(<App initial={agent} resumed={resumed} makeClient={() => sdkClient(agent.config.providers)} ext={ext} />, { exitOnCtrlC: false });
   await app.waitUntilExit();
   process.stdout.write(`\nsession ${agent.meta.id} · resume with: freehold --resume ${agent.meta.id}\n`);
   return 0;

@@ -6,6 +6,7 @@ import path from "node:path";
 import { runBash, truncateOutput, type BashResult, type DetachedRun } from "./bash.js";
 import { JobManager, logTail, type Job } from "./jobs.js";
 import { costOf, type UsageLike } from "./pricing.js";
+import { allProviders, splitModel, streamChat, type ProviderConfig } from "./providers.js";
 import { systemPrompt } from "./prompt.js";
 import type { AgentDefinition, ExtensionPlan } from "./agents.js";
 import { type Budget, childCost, childEnv, exhausted, reportToParent } from "./subagent.js";
@@ -34,10 +35,20 @@ export interface ModelClient {
   ): AsyncIterable<StreamEvent> & { finalMessage(): Promise<B> };
 }
 
-export function sdkClient(): ModelClient {
-  const client = new Anthropic({ maxRetries: 4 });
+/**
+ * The real client: `NAME/model` ids go to that OpenAI-compatible provider,
+ * everything else to the Anthropic API.
+ */
+export function sdkClient(userProviders: Record<string, Partial<ProviderConfig>> = {}): ModelClient {
+  let anthropic: Anthropic | null = null;
+  const providers = allProviders(userProviders);
   return {
-    stream: (params, opts) => client.beta.messages.stream(params, { signal: opts.signal }),
+    stream: (params, opts) => {
+      const hit = splitModel(params.model, providers);
+      if (hit) return streamChat(params, opts, params.model, hit.model, hit.provider);
+      anthropic ??= new Anthropic({ maxRetries: 4 });
+      return anthropic.beta.messages.stream(params, { signal: opts.signal });
+    },
   };
 }
 
@@ -526,7 +537,7 @@ export class Agent {
     this.usage.cached += read;
     this.usage.output += u.output_tokens;
     this.usage.context = u.input_tokens + read + write + u.output_tokens;
-    const c = costOf(msg.model, u);
+    const c = costOf(msg.model, u, this.config.providers);
     if (c === null) this.usage.costKnown = false;
     else this.usage.cost += c;
     this.meta.costUsd = this.usage.cost;

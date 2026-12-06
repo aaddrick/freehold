@@ -14,6 +14,8 @@ quickstart lives here, grouped by what you're trying to do.
 
 - [Config](config.md): `~/.freehold/config.json` settings and where AGENTS.md
   files are read from.
+- [Other model providers](providers.md): OpenAI, Ollama, LM Studio and other
+  OpenAI-compatible servers, selected with `NAME/model`.
 - [MCP servers](mcp-servers.md): configuring servers, startup behavior, and
   how tool names and schemas are handled.
 - [Skills](skills.md): the `SKILL.md` format and where skills are found.

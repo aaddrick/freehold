@@ -1,3 +1,5 @@
+import { allProviders, splitModel, type ProviderConfig } from "./providers.js";
+
 /** USD per million tokens. Cache writes use the 5-minute rate (1.25x input). */
 interface Price {
   input: number;
@@ -27,8 +29,18 @@ export interface UsageLike {
 }
 
 /** Cost in USD for one response, or null when the model is not in the table. */
-export function costOf(model: string, u: UsageLike): number | null {
-  const p = PRICING[model];
+export function costOf(model: string, u: UsageLike, providers?: Record<string, Partial<ProviderConfig>>): number | null {
+  let p: Price | undefined = PRICING[model];
+  if (!p) {
+    let hit: ReturnType<typeof splitModel> = null;
+    try {
+      hit = splitModel(model, allProviders(providers));
+    } catch {
+      // unknown provider: cost unknown
+    }
+    const pp = hit?.provider.price;
+    if (pp) p = { input: pp.input, output: pp.output, cacheRead: pp.cache_read ?? pp.input };
+  }
   if (!p) return null;
   const read = u.cache_read_input_tokens ?? 0;
   const write = u.cache_creation_input_tokens ?? 0;
