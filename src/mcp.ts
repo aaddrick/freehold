@@ -34,6 +34,8 @@ interface McpTool {
   apiName: string;
   description?: string;
   inputSchema: Tool["input_schema"];
+  /** Added to the description, e.g. the alternatives of a flattened anyOf. */
+  note?: string;
 }
 
 interface Connected {
@@ -85,9 +87,12 @@ export function mcpToolName(server: string, tool: string): string {
  * a JSON object with top-level `type: "object"` (filled in when missing),
  * `properties` an object and `required` a list of strings when present
  * (BetaTool.InputSchema in the SDK; MCP's own Tool type says the same).
- * Returns a reason instead when it can't be fixed.
+ * The API rejects allOf/anyOf/oneOf at the top level (nested ones are fine),
+ * so those are flattened into one object schema; for anyOf/oneOf `note`
+ * describes the alternatives for the tool description, and the server still
+ * validates the call. Returns a reason instead when it can't be fixed.
  */
-export function normalizeInputSchema(raw: unknown): { schema: Tool["input_schema"] } | { error: string } {
+export function normalizeInputSchema(raw: unknown): { schema: Tool["input_schema"]; note?: string } | { error: string } {
   if (raw === undefined || raw === null) return { schema: { type: "object", properties: {} } };
   let s: unknown;
   try {
@@ -98,17 +103,94 @@ export function normalizeInputSchema(raw: unknown): { schema: Tool["input_schema
     return { error: `input schema is not JSON (${err instanceof Error ? err.message : String(err)})` };
   }
   if (!isPlainObject(s)) return { error: `input schema is ${Array.isArray(s) ? "an array" : typeof s}, not a JSON object` };
-  const out: Record<string, unknown> = { ...s };
-  const type = out.type;
-  if (type === undefined || (Array.isArray(type) && type.includes("object"))) out.type = "object";
-  else if (type !== "object") return { error: `input schema has type ${JSON.stringify(type)}, not "object"` };
-  if (out.properties === null) delete out.properties;
-  else if (out.properties !== undefined && !isPlainObject(out.properties)) return { error: "input schema \"properties\" is not an object" };
-  if (out.required === null) delete out.required;
-  else if (out.required !== undefined && !(Array.isArray(out.required) && out.required.every((r) => typeof r === "string"))) {
-    return { error: "input schema \"required\" is not a list of strings" };
+  const notes: string[] = [];
+  const out = flattenSchema(s, s, "input schema", notes, 0);
+  if (typeof out === "string") return { error: out };
+  const note = notes.join(" ");
+  return note ? { schema: out as Tool["input_schema"], note: note.length > 1000 ? `${note.slice(0, 999)}…` : note } : { schema: out as Tool["input_schema"] };
+}
+
+type Schema = Record<string, unknown>;
+
+/** Checks an object schema in place (fills in `type`). Returns an error or null. */
+function checkObjectSchema(s: Schema, where: string): string | null {
+  const type = s.type;
+  if (type === undefined || (Array.isArray(type) && type.includes("object"))) s.type = "object";
+  else if (type !== "object") return `${where} has type ${JSON.stringify(type)}, not "object"`;
+  if (s.properties === null) delete s.properties;
+  else if (s.properties !== undefined && !isPlainObject(s.properties)) return `${where} "properties" is not an object`;
+  if (s.required === null) delete s.required;
+  else if (s.required !== undefined && !(Array.isArray(s.required) && s.required.every((r) => typeof r === "string"))) {
+    return `${where} "required" is not a list of strings`;
   }
-  return { schema: out as Tool["input_schema"] };
+  return null;
+}
+
+/**
+ * One object schema with no top-level allOf/anyOf/oneOf. Branches are
+ * flattened the same way first (they are top level too); nothing inside
+ * `properties` is touched.
+ */
+function flattenSchema(s: Schema, root: Schema, where: string, notes: string[], depth: number): Schema | string {
+  if (depth > 8) return `${where} nests allOf/anyOf/oneOf too deeply`;
+  const out: Schema = { ...s };
+  const err = checkObjectSchema(out, where);
+  if (err) return err;
+  for (const kw of ["allOf", "anyOf", "oneOf"] as const) {
+    if (!(kw in out)) continue;
+    const list = out[kw];
+    delete out[kw];
+    if (!Array.isArray(list) || list.length === 0) return `${where} "${kw}" is not a non-empty list`;
+    const branches: Schema[] = [];
+    for (const [i, raw] of list.entries()) {
+      const bw = `${where} ${kw} branch ${i + 1}`;
+      const b = resolveLocalRef(raw, root);
+      if (!isPlainObject(b)) return `${bw} is not an object schema`;
+      if (typeof b.$ref === "string") return `${bw} is a $ref that can't be resolved (${b.$ref})`;
+      const f = flattenSchema(b, root, bw, notes, depth + 1);
+      if (typeof f === "string") return f;
+      branches.push(f);
+    }
+    const req = (x: Schema) => (x.required as string[] | undefined) ?? [];
+    for (const b of branches) mergeProperties(out, b, kw === "allOf" ? "allOf" : "anyOf");
+    let required = new Set(req(out));
+    if (kw === "allOf") {
+      for (const b of branches) for (const r of req(b)) required.add(r);
+    } else {
+      // Only what every alternative requires is required overall.
+      const common = req(branches[0]!).filter((r) => branches.every((b) => req(b).includes(r)));
+      required = new Set([...required, ...common]);
+      const alts = branches.map((b, i) => `(${i + 1}) ${req(b).length ? `required: ${req(b).join(", ")}` : "no required keys"}`);
+      notes.push(`Input must match ${kw === "oneOf" ? "exactly one" : "at least one"} of these alternatives: ${alts.join("; ")}.`);
+    }
+    if (required.size) out.required = [...required];
+    else delete out.required;
+  }
+  return out;
+}
+
+/** Adds b's properties to out's; a property defined differently in both gets an inner allOf/anyOf of the two. */
+function mergeProperties(out: Schema, b: Schema, combine: "allOf" | "anyOf"): void {
+  if (!isPlainObject(b.properties)) return;
+  const props: Schema = { ...((out.properties as Schema | undefined) ?? {}) };
+  for (const [k, v] of Object.entries(b.properties)) {
+    if (!(k in props)) props[k] = v;
+    else if (JSON.stringify(props[k]) !== JSON.stringify(v)) props[k] = { [combine]: [props[k], v] };
+  }
+  out.properties = props;
+}
+
+/** Follows `#/$defs/X` and `#/definitions/X` refs against the root schema. */
+function resolveLocalRef(v: unknown, root: Schema): unknown {
+  for (let i = 0; i < 8 && isPlainObject(v) && typeof v.$ref === "string"; i++) {
+    const m = /^#\/(\$defs|definitions)\/(.+)$/.exec(v.$ref);
+    const defs = m ? root[m[1]!] : undefined;
+    const name = m?.[2]!.replace(/~1/g, "/").replace(/~0/g, "~");
+    if (!isPlainObject(defs) || name === undefined || !isPlainObject(defs[name])) return v;
+    const { $ref: _, ...rest } = v;
+    v = { ...(defs[name] as Schema), ...rest };
+  }
+  return v;
 }
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -199,6 +281,7 @@ export class McpManager {
                 apiName: mcpToolName(name, t.name),
                 description: typeof t.description === "string" ? t.description : undefined,
                 inputSchema: norm.schema,
+                note: norm.note,
               });
             }
             cursor = typeof page.nextCursor === "string" && page.nextCursor ? page.nextCursor : undefined;
@@ -293,7 +376,7 @@ export class McpManager {
     return this.servers.flatMap((s) =>
       s.tools.map((t) => ({
         name: t.apiName,
-        description: capDescription(`[MCP server "${s.name}", tool "${t.name}"] ${t.description ?? ""}`.trim()),
+        description: capDescription(`[MCP server "${s.name}", tool "${t.name}"] ${t.description ?? ""}`.trim(), t.note),
         input_schema: t.inputSchema,
       })),
     );
@@ -326,8 +409,10 @@ export class McpManager {
   }
 }
 
-function capDescription(d: string): string {
-  return d.length <= MAX_DESCRIPTION ? d : `${d.slice(0, MAX_DESCRIPTION - 15)}… (truncated)`;
+function capDescription(d: string, note?: string): string {
+  const room = note ? MAX_DESCRIPTION - note.length - 1 : MAX_DESCRIPTION;
+  const body = d.length <= room ? d : `${d.slice(0, room - 15)}… (truncated)`;
+  return note ? `${body}\n${note}` : body;
 }
 
 /** MCP CallToolResult -> tool_result content the Messages API accepts. */

@@ -97,7 +97,12 @@ original server and tool name is added (`mcp__docs__search_v2_1a2b3c4d`), so
 names stay unique and stay the same from run to run. A tool whose input
 schema can't be used (it must be a JSON object with `type: "object"`; a missing
 `type` is filled in) is skipped with a warning shown at startup and in `/mcp`,
-and the server's other tools still work. Tool descriptions are capped at 4000
+and the server's other tools still work. The API rejects `allOf`/`anyOf`/`oneOf`
+at the top of a schema (zod unions produce them), so they are flattened into
+one object: `allOf` branches are merged; `anyOf`/`oneOf` branches' properties
+are combined, only keys every branch requires stay required, and the tool
+description gets a line listing each alternative's required keys. The server
+still validates the call. A branch that isn't an object schema skips the tool. Tool descriptions are capped at 4000
 characters. A
 server that fails to start is reported and skipped. Stdio servers' stderr goes
 to `~/.freehold/mcp-logs/<server>.log`. `type` is `stdio` (default with

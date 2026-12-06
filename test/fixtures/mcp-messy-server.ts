@@ -17,6 +17,13 @@ const tools: Record<string, unknown>[] = [
   { name: "bad_props", description: "array properties", inputSchema: { type: "object", properties: [] } },
   { name: "no_type", description: "missing type", inputSchema: { properties: { v: { type: "string" } } } },
   { name: "no_schema", description: "d".repeat(10_000) },
+  // zod unions come out as top-level anyOf/oneOf, which the API rejects
+  {
+    name: "union",
+    description: "by id or by name",
+    inputSchema: { anyOf: [{ type: "object", properties: { id: { type: "number" } }, required: ["id"] }, { type: "object", properties: { name: { type: "string" } }, required: ["name"] }] },
+  },
+  { name: "bad_union", description: "object or string", inputSchema: { oneOf: [{ type: "object", properties: {} }, { type: "string" }] } },
   ...process.argv.slice(2).map((name) => ({ name, inputSchema: obj })),
 ];
 

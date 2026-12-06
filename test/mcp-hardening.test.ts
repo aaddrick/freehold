@@ -39,6 +39,53 @@ test("input schemas are normalized or rejected with a reason", () => {
   }
 });
 
+test("top-level allOf is merged into one object", () => {
+  const r = normalizeInputSchema({
+    type: "object",
+    properties: { a: { type: "string" } },
+    allOf: [
+      { properties: { b: { type: "number" } }, required: ["b"] },
+      { type: "object", properties: { a: { maxLength: 3 }, c: { $ref: "#/$defs/C" } }, required: ["a"] },
+    ],
+    $defs: { C: { type: "string" } },
+  });
+  assert.deepEqual(r, {
+    schema: {
+      type: "object",
+      properties: { a: { allOf: [{ type: "string" }, { maxLength: 3 }] }, b: { type: "number" }, c: { $ref: "#/$defs/C" } },
+      required: ["b", "a"],
+      $defs: { C: { type: "string" } },
+    },
+  });
+});
+
+test("top-level anyOf/oneOf is flattened and the alternatives are described", () => {
+  const branches = [
+    { type: "object", properties: { kind: { const: "id" }, id: { type: "number" } }, required: ["kind", "id"] },
+    { $ref: "#/definitions/ByName" },
+  ];
+  const definitions = { ByName: { type: "object", properties: { kind: { const: "name" }, name: { type: "string" } }, required: ["kind", "name"] } };
+  const any = normalizeInputSchema({ anyOf: branches, definitions }) as any;
+  assert.deepEqual(any.schema, {
+    type: "object",
+    properties: { kind: { anyOf: [{ const: "id" }, { const: "name" }] }, id: { type: "number" }, name: { type: "string" } },
+    required: ["kind"],
+    definitions,
+  });
+  assert.equal(any.note, "Input must match at least one of these alternatives: (1) required: kind, id; (2) required: kind, name.");
+  const one = normalizeInputSchema({ type: "object", oneOf: [{ properties: { x: {} } }, { properties: { y: {} }, required: ["y"] }] }) as any;
+  assert.deepEqual(one.schema, { type: "object", properties: { x: {}, y: {} } });
+  assert.match(one.note, /exactly one of these alternatives: \(1\) no required keys; \(2\) required: y\./);
+  for (const k of ["allOf", "anyOf", "oneOf"]) assert.ok(!(k in any.schema) && !(k in one.schema));
+});
+
+test("a non-object branch or an unresolvable $ref makes the schema unusable", () => {
+  assert.match((normalizeInputSchema({ anyOf: [{ type: "object" }, { type: "string" }] }) as any).error, /anyOf branch 2 has type "string"/);
+  assert.match((normalizeInputSchema({ allOf: [true] }) as any).error, /allOf branch 1 is not an object schema/);
+  assert.match((normalizeInputSchema({ oneOf: [{ $ref: "https://x/y" }] }) as any).error, /can't be resolved/);
+  assert.match((normalizeInputSchema({ anyOf: [] }) as any).error, /not a non-empty list/);
+});
+
 test("colliding MCP tools get unique names and dispatch to the right tool; bad schemas are skipped", { timeout: 30_000 }, async () => {
   const mcp = new McpManager({
     messy: { command: tsx, args: [messy] },
@@ -50,11 +97,12 @@ test("colliding MCP tools get unique names and dispatch to the right tool; bad s
   try {
     assert.deepEqual(status.map((s) => s.state), ["connected", "connected", "connected"]);
     const st = status.find((s) => s.name === "messy")!;
-    assert.deepEqual(st.tools, ["a.b", "a_b", `${long}1`, `${long}2`, "no_type", "no_schema"]);
-    assert.equal(st.warnings?.length, 2);
+    assert.deepEqual(st.tools, ["a.b", "a_b", `${long}1`, `${long}2`, "no_type", "no_schema", "union"]);
+    assert.equal(st.warnings?.length, 3);
     assert.match(st.warnings![0]!, /skipped tool "bad_type": input schema has type "string", not "object"/);
     assert.match(st.warnings![1]!, /skipped tool "bad_props": .*properties/);
-    assert.match(statusLine(st, { nameWidth: 5, frame: 0, now: 0, timeoutMs: 0, color: false }), /6 tools .* ⚠ 2 warnings$/);
+    assert.match(st.warnings![2]!, /skipped tool "bad_union": input schema oneOf branch 2 has type "string"/);
+    assert.match(statusLine(st, { nameWidth: 5, frame: 0, now: 0, timeoutMs: 0, color: false }), /7 tools .* ⚠ 3 warnings$/);
     const summary = mcpSummary(status)!;
     assert.equal(summary.level, "warn");
     assert.match(summary.text, /⚠ messy: skipped tool "bad_type"/);
@@ -68,6 +116,10 @@ test("colliding MCP tools get unique names and dispatch to the right tool; bad s
       assert.ok(t.description!.length <= 4000);
     }
     assert.ok(names.includes("mcp__messy__a_b"));
+    const union = tools.find((t) => t.name === "mcp__messy__union")!;
+    assert.deepEqual(union.input_schema, { type: "object", properties: { id: { type: "number" }, name: { type: "string" } } });
+    assert.match(union.description!, /by id or by name\nInput must match at least one of these alternatives: \(1\) required: id; \(2\) required: name\.$/);
+    assert.match(tools.find((t) => t.name === "mcp__messy__no_schema")!.description!, /… \(truncated\)$/);
     assert.ok(!names.includes("mcp__a__b__c"), "the cross-server clash is hashed on both sides");
     assert.deepEqual(mcp.describe(mcpToolName("messy", "a.b")), { server: "messy", tool: "a.b" });
 
@@ -87,6 +139,7 @@ test("colliding MCP tools get unique names and dispatch to the right tool; bad s
       ["messy", `${long}1`],
       ["messy", `${long}2`],
       ["messy", "no_type"],
+      ["messy", "union"],
       ["a", "b__c"],
       ["a__b", "c"],
     ];
