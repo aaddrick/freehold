@@ -1,0 +1,27 @@
+# freehold docs
+
+The front door is the repo [README](../README.md). Everything past the
+quickstart lives here, grouped by what you're trying to do.
+
+## Start here
+
+- [Running freehold](running.md): install, run, the test suites and CI, the
+  command-line forms, and headless exit codes.
+- [Keys and commands](keys-and-commands.md): every key binding and slash
+  command in the TUI.
+
+## Reference
+
+- [Config](config.md): `~/.freehold/config.json` settings and where AGENTS.md
+  files are read from.
+- [MCP servers](mcp-servers.md): configuring servers, startup behavior, and
+  how tool names and schemas are handled.
+- [Skills](skills.md): the `SKILL.md` format and where skills are found.
+- [Hooks](hooks.md): hook events, what blocking does, and the config shape.
+- [Agent definitions and sub-agents](agents.md): agent files, `--agent`, and
+  how sub-agents share budgets, depth limits and extensions.
+
+## Background
+
+- [Notes](notes.md): thinking blocks after self-edits, refusal fallback, and
+  what is not implemented from FreeHand.
