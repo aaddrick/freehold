@@ -84,13 +84,19 @@ has none), then sent with the first message.
 }
 ```
 
-Servers start once, when freehold starts (`--no-mcp` skips them). While they
-come up you see a live line per server (starting, listing tools, then ✓ with
-its tool count or ✗ with the reason, which includes the last thing the server
-printed to stderr). Each server gets 20 s. `Ctrl-C` quits while you wait.
-Failures are repeated at the top of the session. Their tools
-are offered to the model as `mcp__<server>__<tool>` next to `bash`, and the
-tool list then stays fixed for the session so the prompt cache stays warm. A
+Servers start once, when freehold starts (`--no-mcp` skips them). Each one
+gets 20 s; a failure's reason includes the last thing the server printed to
+stderr. In the TUI they connect in the background: the session opens at once,
+a line under the footer shows progress (`MCP 1/2 · slow starting… 3.1s`), and
+`/mcp` has the per-server details. When all have settled you get a summary
+(with any failures) in the scrollback. You can type right away. Your first
+message waits for servers still starting ("Waiting for MCP servers: …");
+`Esc`/`Ctrl-C` skips them, and they're left out of the session. This applies
+to resumed sessions too. Headless runs (`-p`) wait for all servers before
+starting, with a live line per server on stderr. Their tools are offered to
+the model as `mcp__<server>__<tool>` next to `bash`. The tool list is fixed at
+the first model call and then stays fixed for the session so the prompt cache
+stays warm: a server that connects later is not added (`/mcp` says so). A
 server that fails to start is reported and skipped. Stdio servers' stderr goes
 to `~/.freehold/mcp-logs/<server>.log`. `type` is `stdio` (default with
 `command`), `http` (streamable HTTP, default with `url`), or `sse`. `${VAR}` in

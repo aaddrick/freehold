@@ -11,4 +11,7 @@ server.registerTool("fail", { description: "Always fails", inputSchema: {} }, as
   content: [{ type: "text", text: "nope" }],
   isError: true,
 }));
+// FIXTURE_DELAY_MS: start slowly, like a server that installs itself first.
+const delay = Number(process.env.FIXTURE_DELAY_MS ?? 0);
+if (delay > 0) await new Promise((r) => setTimeout(r, delay));
 await server.connect(new StdioServerTransport());

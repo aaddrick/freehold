@@ -21,6 +21,13 @@ export interface McpServerStatus {
   ms: number;
   /** Where a stdio server's stderr goes. */
   log?: string;
+  /** When it started connecting (for live timers). */
+  startedAt?: number;
+  /**
+   * Left out of the session's tools: it was still starting when the tool
+   * list was fixed (skipped, or connected too late to be added).
+   */
+  excluded?: boolean;
 }
 
 interface Connected {
@@ -50,15 +57,85 @@ export function mcpToolName(server: string, tool: string): string {
  * list fixed afterwards so the tools block (and the prompt cache) stays stable
  * for the life of a session. A server that fails to start is reported, not
  * fatal.
+ *
+ * Connecting can run in the background (interactive mode). The tool list is
+ * fixed by `freeze()`, which the agent calls before its first model call
+ * (after waiting for `settled()`); a server still starting then is left out,
+ * and if it connects later its tools are not added.
  */
 export class McpManager {
   private servers: Connected[] = [];
   /** Recent stderr per stdio server, to explain startup failures. */
   private stderrTail = new Map<string, string>();
   private byToolName = new Map<string, { server: Connected; tool: string }>();
-  status: McpServerStatus[] = [];
+  private states = new Map<string, McpServerStatus>();
+  /** Clients still connecting, so close() can stop them too. */
+  private connecting = new Set<Client>();
+  private listeners = new Set<(s: McpServerStatus) => void>();
+  private _frozen = false;
 
   constructor(private configs: Record<string, McpServerConfig>) {}
+
+  /** Every server connect() was asked to start, by name, with its latest state. */
+  get status(): McpServerStatus[] {
+    return [...this.states.values()].sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  /** Servers still connecting or listing tools (including ones already left out). */
+  get starting(): McpServerStatus[] {
+    return this.status.filter(inProgress);
+  }
+
+  /** Servers still starting that would still make it into the tool list. */
+  get pending(): McpServerStatus[] {
+    return this.starting.filter((s) => !s.excluded);
+  }
+
+  /** Whether the tool list is fixed. */
+  get frozen(): boolean {
+    return this._frozen;
+  }
+
+  /**
+   * Fix the tool list. Servers still starting are left out (marked
+   * `excluded`); returns them the first time, [] after.
+   */
+  freeze(): McpServerStatus[] {
+    if (this._frozen) return [];
+    this._frozen = true;
+    const skipped = this.pending;
+    for (const s of skipped) this.setState({ ...s, excluded: true });
+    return skipped;
+  }
+
+  /** Resolves once no server that could still join the tool list is starting. */
+  settled(): Promise<void> {
+    if (this.pending.length === 0) return Promise.resolve();
+    return new Promise((resolve) => {
+      const off = this.subscribe(() => {
+        if (this.pending.length > 0) return;
+        off();
+        resolve();
+      });
+    });
+  }
+
+  /** Called on every status change. Returns an unsubscribe function. */
+  subscribe(fn: (s: McpServerStatus) => void): () => void {
+    this.listeners.add(fn);
+    return () => void this.listeners.delete(fn);
+  }
+
+  private setState(s: McpServerStatus): void {
+    this.states.set(s.name, s);
+    for (const fn of [...this.listeners]) {
+      try {
+        fn(s);
+      } catch {
+        // a broken listener must not break startup
+      }
+    }
+  }
 
   get hasServers(): boolean {
     return this.servers.length > 0;
@@ -72,24 +149,30 @@ export class McpManager {
   ): Promise<McpServerStatus[]> {
     const timeout = opts.timeoutMs ?? McpManager.DEFAULT_TIMEOUT_MS;
     const report = (s: McpServerStatus) => {
+      // Once left out, a server stays left out; it keeps its start time for timers.
+      const prev = this.states.get(s.name);
+      const st: McpServerStatus = { ...s, startedAt: prev?.startedAt ?? s.startedAt, excluded: prev?.excluded || s.excluded || undefined };
+      if (!st.excluded) delete st.excluded;
+      this.setState(st);
       try {
-        opts.onProgress?.(s);
+        opts.onProgress?.(st);
       } catch {
         // a broken progress display must not break startup
       }
+      return st;
     };
+    // Register every server synchronously, so `pending` is right as soon as this returns its promise.
+    const start = Date.now();
+    for (const [name, cfg] of Object.entries(this.configs)) {
+      if (cfg.disabled) report({ name, state: "disabled", tools: [], ms: 0 });
+      else report({ name, state: "connecting", tools: [], ms: 0, log: "url" in cfg ? undefined : this.logPath(name), startedAt: start, excluded: this._frozen || undefined });
+    }
     await Promise.all(
       Object.entries(this.configs).map(async ([name, cfg]) => {
-        const start = Date.now();
-        if (cfg.disabled) {
-          const st: McpServerStatus = { name, state: "disabled", tools: [], ms: 0 };
-          this.status.push(st);
-          report(st);
-          return;
-        }
+        if (cfg.disabled) return;
         const log = "url" in cfg ? undefined : this.logPath(name);
-        report({ name, state: "connecting", tools: [], ms: 0, log });
         const client = new Client({ name: "freehold", version: "0.1.0" });
+        this.connecting.add(client);
         try {
           const transport = this.transport(name, cfg, opts.cwd);
           await withTimeout(client.connect(transport, { timeout }), timeout, `no response after ${Math.round(timeout / 1000)}s`);
@@ -101,27 +184,30 @@ export class McpManager {
             for (const t of page.tools) tools.push({ name: t.name, description: t.description, inputSchema: t.inputSchema as Record<string, unknown> });
             cursor = page.nextCursor;
           } while (cursor);
-          const server: Connected = { name, client, tools };
-          this.servers.push(server);
-          for (const t of tools) this.byToolName.set(mcpToolName(name, t.name), { server, tool: t.name });
-          const st: McpServerStatus = { name, state: "connected", tools: tools.map((t) => t.name), ms: Date.now() - start, log };
-          this.status.push(st);
-          report(st);
+          this.connecting.delete(client);
+          const late = this._frozen;
+          if (late) {
+            // The tool list is fixed: adding tools now would change it mid-session.
+            void client.close().catch(() => {});
+          } else {
+            const server: Connected = { name, client, tools };
+            this.servers.push(server);
+            this.servers.sort((a, b) => a.name.localeCompare(b.name));
+            for (const t of tools) this.byToolName.set(mcpToolName(name, t.name), { server, tool: t.name });
+          }
+          report({ name, state: "connected", tools: tools.map((t) => t.name), ms: Date.now() - start, log, excluded: late || undefined });
         } catch (err) {
+          this.connecting.delete(client);
           void client.close().catch(() => {});
           // Let the child's last stderr chunk arrive before reading it.
           await new Promise((r) => setTimeout(r, 50));
           const said = lastLine(this.stderrTail.get(name) ?? "");
           const why = describeError(err);
           const error = said && !why.includes(said) ? `${why}: ${said}` : why;
-          const st: McpServerStatus = { name, state: "failed", error, tools: [], ms: Date.now() - start, log: said ? log : undefined };
-          this.status.push(st);
-          report(st);
+          report({ name, state: "failed", error, tools: [], ms: Date.now() - start, log: said ? log : undefined });
         }
       }),
     );
-    this.status.sort((a, b) => a.name.localeCompare(b.name));
-    this.servers.sort((a, b) => a.name.localeCompare(b.name));
     return this.status;
   }
 
@@ -189,10 +275,15 @@ export class McpManager {
   }
 
   async close(): Promise<void> {
-    await Promise.all(this.servers.map((s) => s.client.close().catch(() => {})));
+    await Promise.all([...this.servers.map((s) => s.client), ...this.connecting].map((c) => c.close().catch(() => {})));
     this.servers = [];
+    this.connecting.clear();
     this.byToolName.clear();
   }
+}
+
+function inProgress(s: McpServerStatus): boolean {
+  return s.state === "connecting" || s.state === "listing";
 }
 
 /** MCP CallToolResult -> tool_result content the Messages API accepts. */

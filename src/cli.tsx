@@ -173,6 +173,8 @@ async function main(): Promise<number> {
     hooks: !v["no-hooks"] && (definition?.hooks ?? true),
     definition,
     quiet,
+    // Interactive: the TUI comes up at once and shows the servers connecting.
+    background: !headless && !!process.stdin.isTTY,
   });
   const agent = new Agent(meta, config, sdkClient(), ext);
   try {
@@ -185,7 +187,7 @@ async function main(): Promise<number> {
 async function startExtensions(
   config: Config,
   cwd: string,
-  o: { mcp: boolean; hooks: boolean; definition?: AgentDefinition; quiet: boolean },
+  o: { mcp: boolean; hooks: boolean; definition?: AgentDefinition; quiet: boolean; background: boolean },
 ): Promise<Extensions> {
   const ext: Extensions = { hooks: new Hooks(o.hooks ? config.hooks : {}), definition: o.definition };
   const { servers: configs, missing } = agentMcpServers(o.definition, config.mcp_servers ?? {});
@@ -194,6 +196,11 @@ async function startExtensions(
   if (!o.mcp || servers.length === 0) return ext;
   ext.mcp = new McpManager(configs);
   const timeoutMs = McpManager.DEFAULT_TIMEOUT_MS;
+  if (o.background) {
+    // The agent waits for these before its first model call, then fixes the tool list.
+    void ext.mcp.connect({ cwd, timeoutMs }).catch(() => {});
+    return ext;
+  }
   const progress = new StartupProgress(servers, timeoutMs, process.stderr, o.quiet);
   // Ctrl-C while waiting: restore the cursor and leave (the TUI isn't up yet).
   const onSig = () => {

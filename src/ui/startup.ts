@@ -46,7 +46,7 @@ function fit(s: string, width: number): string {
  * `color` is off for logs and non-terminals.
  */
 export function statusLine(
-  s: McpServerStatus & { startedAt?: number },
+  s: McpServerStatus,
   o: { nameWidth: number; frame: number; now: number; timeoutMs: number; color: boolean },
 ): string {
   const c = o.color ? { dim, green, red, yellow } : { dim: (x: string) => x, green: (x: string) => x, red: (x: string) => x, yellow: (x: string) => x };
@@ -56,12 +56,17 @@ export function statusLine(
     case "connecting":
     case "listing": {
       const what = s.state === "connecting" ? "starting…" : "listing tools…";
-      const slow = elapsed > 5000 ? c.yellow(` still waiting, gives up at ${secs(o.timeoutMs)}`) : "";
+      const slow = s.excluded
+        ? c.yellow(" skipped: not used this session")
+        : elapsed > 5000 && o.timeoutMs > 0
+          ? c.yellow(` still waiting, gives up at ${secs(o.timeoutMs)}`)
+          : "";
       return `  ${c.yellow(SPIN[o.frame % SPIN.length]!)} ${name}  ${what} ${c.dim(secs(elapsed))}${slow}`;
     }
     case "connected": {
       const n = s.tools.length;
-      return `  ${c.green("✓")} ${name}  ${n} tool${n === 1 ? "" : "s"} ${c.dim(secs(s.ms))}`;
+      const late = s.excluded ? c.yellow(" connected after the tool list was fixed; not used this session") : "";
+      return `  ${s.excluded ? c.yellow("○") : c.green("✓")} ${name}  ${n} tool${n === 1 ? "" : "s"} ${c.dim(secs(s.ms))}${late}`;
     }
     case "failed":
       return `  ${c.red("✗")} ${name}  ${c.red(s.error ?? "failed")} ${c.dim(secs(s.ms))}${s.log ? c.dim(`  log: ${tildify(s.log)}`) : ""}`;
@@ -76,7 +81,7 @@ export function statusLine(
  * a line as each server finishes.
  */
 export class StartupProgress {
-  private rows = new Map<string, McpServerStatus & { startedAt?: number }>();
+  private rows = new Map<string, McpServerStatus>();
   private order: string[];
   private nameWidth: number;
   private drawn = 0;
@@ -152,11 +157,28 @@ export class StartupProgress {
 /** One-line summary for the TUI scrollback after startup. Null if there are no servers. */
 export function mcpSummary(status: McpServerStatus[]): { text: string; level: "info" | "warn" } | null {
   if (status.length === 0) return null;
-  const ok = status.filter((s) => s.state === "connected");
+  const ok = status.filter((s) => s.state === "connected" && !s.excluded);
+  const late = status.filter((s) => s.state === "connected" && s.excluded);
   const failed = status.filter((s) => s.state === "failed");
   const tools = ok.reduce((n, s) => n + s.tools.length, 0);
   const parts = [`MCP: ${ok.length}/${status.length - status.filter((s) => s.state === "disabled").length} servers connected, ${tools} tool${tools === 1 ? "" : "s"}`];
   for (const f of failed) parts.push(`✗ ${f.name}: ${f.error}${f.log ? ` (log: ${tildify(f.log)})` : ""}`);
-  if (failed.length) parts.push("/mcp for details");
-  return { text: parts.join("\n"), level: failed.length ? "warn" : "info" };
+  for (const l of late) parts.push(`○ ${l.name}: connected after the tool list was fixed; not used this session`);
+  if (failed.length || late.length) parts.push("/mcp for details");
+  return { text: parts.join("\n"), level: failed.length || late.length ? "warn" : "info" };
+}
+
+/**
+ * Compact progress for servers still starting, e.g.
+ * "MCP 2/4 · slow starting… 3.1s, docs listing tools… 1.2s". Null when none are.
+ */
+export function mcpProgress(status: McpServerStatus[], now: number): string | null {
+  const starting = status.filter((s) => s.state === "connecting" || s.state === "listing");
+  if (starting.length === 0) return null;
+  const total = status.filter((s) => s.state !== "disabled").length;
+  const each = starting.map((s) => {
+    const what = s.state === "connecting" ? "starting…" : "listing tools…";
+    return `${s.name} ${what} ${secs(now - (s.startedAt ?? now))}${s.excluded ? " (skipped)" : ""}`;
+  });
+  return `MCP ${total - starting.length}/${total} · ${each.join(", ")}`;
 }
