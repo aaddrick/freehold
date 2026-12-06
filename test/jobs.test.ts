@@ -5,7 +5,7 @@ import path from "node:path";
 import { execFile, execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { bash, fakeClient, text, tmpHome } from "./helpers.js";
-import { fakeApi } from "./fixtures/fake-api.js";
+import { fakeApi } from "../uat/harness/fake-api.js";
 
 const home = tmpHome();
 const { Agent } = await import("../src/agent.js");

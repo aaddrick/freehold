@@ -123,7 +123,7 @@ test("skills are discovered, listed for the model, and runnable", () => {
 
 test("MCP tools are offered to the model and called", { timeout: 30_000 }, async () => {
   const mcp = new McpManager({
-    calc: { command: tsx, args: [path.join(here, "fixtures/mcp-server.ts")] },
+    calc: { command: tsx, args: [path.join(here, "../uat/harness/mcp-server.ts")] },
     broken: { command: "/nonexistent/server" },
     crashy: { command: "bash", args: ["-c", "echo 'boom: missing API key' >&2; exit 1"] },
   });
