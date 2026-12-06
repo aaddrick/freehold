@@ -12,6 +12,7 @@ import { createSession, gitRoot, listSessions, loadMeta, type SessionMeta } from
 import { agentMcpServers, agentOverrides, discoverAgents, resolveAgent, type AgentDefinition } from "./agents.js";
 import { childCost, lineageFromEnv } from "./subagent.js";
 import { App } from "./ui/App.js";
+import { killAllJobs } from "./jobs.js";
 
 const USAGE = `freehold — a FreeHand-style terminal coding agent
 
@@ -178,6 +179,7 @@ async function main(): Promise<number> {
   try {
     return await run(agent, ext, { headless, task, json: !!v.json, resumed, quiet });
   } finally {
+    killAllJobs();
     await Promise.race([ext.mcp?.close(), new Promise((r) => setTimeout(r, 2000))]);
   }
 }
@@ -259,7 +261,11 @@ async function runHeadless(agent: Agent, task: string, json: boolean, quiet = fa
         err(`● ${e.description}`);
         break;
       case "tool_end":
-        if (e.result.exitCode !== 0) err(`  ✗ exit ${e.result.exitCode}`);
+        if (e.result.jobId) err(`  ↳ background job ${e.result.jobId}`);
+        else if (e.result.exitCode !== 0) err(`  ✗ exit ${e.result.exitCode}`);
+        break;
+      case "job":
+        if (e.state === "finished") err(`● job ${e.job.id} finished (${e.job.signal ?? `exit ${e.job.exitCode}`})`);
         break;
       case "context_edit":
         err(`✎ context edited (${e.note})`);
@@ -289,6 +295,11 @@ async function runHeadless(agent: Agent, task: string, json: boolean, quiet = fa
   process.on("SIGINT", onSig);
   const end = await agent.runTurn(task);
   process.off("SIGINT", onSig);
+  // Nobody is left to hear about background jobs once the final turn ends.
+  const killed = agent.killJobs();
+  if (killed.length) {
+    err(`! killed ${killed.length} background job${killed.length === 1 ? "" : "s"} still running: ${killed.map((j) => `${j.id} (${j.description || j.command})`).join(", ")}`);
+  }
   if (json) {
     out({ type: "result", reason: end.reason, text: finalText, meter: agent.meter() });
   } else {
