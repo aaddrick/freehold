@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { bash, fakeClient, text, tmpHome } from "./helpers.js";
 import { fakeApi } from "./fixtures/fake-api.js";
@@ -34,14 +34,26 @@ function newAgent(steps: Parameters<typeof fakeClient>[0], cfg = {}) {
   return { agent, events, requests: fake.requests };
 }
 
-const alive = (pgid: number) => {
+/** Processes in the group, from ps. Zombies are dead but stay visible until reaped. */
+const groupPs = (pgid: number) =>
+  execFileSync("ps", ["-A", "-o", "pid=,pgid=,stat=,command="], { encoding: "utf8" })
+    .split("\n")
+    .map((l) => l.trim().split(/\s+/))
+    .filter((f) => f[1] === String(pgid));
+/**
+ * Whether any live (non-zombie) process remains in the group. kill(-pgid, 0)
+ * also counts zombies, which on GitHub's macOS runners can linger after the
+ * group has been killed.
+ */
+const alive = (pgid: number) => groupPs(pgid).some((f) => !f[2]!.startsWith("Z"));
+async function gone(pgid: number, ms = 10_000): Promise<void> {
   try {
-    process.kill(-pgid, 0);
-    return true;
-  } catch {
-    return false;
+    await until(() => !alive(pgid), ms);
+  } catch (e) {
+    const rows = groupPs(pgid).map((f) => f.join(" ")).join("\n");
+    throw new Error(`process group ${pgid} still has live members after ${ms} ms:\n${rows}`);
   }
-};
+}
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function until(cond: () => boolean, ms = 5000): Promise<void> {
   const end = Date.now() + ms;
@@ -78,7 +90,7 @@ test("run_in_background returns at once with job id, log path and process group"
 
   const killed = agent.killJobs();
   assert.deepEqual(killed.map((j) => j.id), ["1"]);
-  await until(() => !alive(job.pid), 10_000); // allow for the 3 s SIGKILL grace on slow CI runners
+  await gone(job.pid);
 });
 
 test("a finished job is reported in the next tool result with exit code and tail", async () => {
@@ -273,6 +285,6 @@ test("kill escalates to SIGKILL when a group member outlives the shell", async (
   const job = jm.start(`bash -c 'trap "" TERM; echo ready; sleep 30' & wait`, { cwd: dir, description: "stubborn" });
   await until(() => fs.readFileSync(job.logPath, "utf8").includes("ready"));
   jm.kill(job.id, 300);
-  await until(() => !alive(job.pid), 5000);
+  await gone(job.pid, 5000);
   jm.killAll();
 });
