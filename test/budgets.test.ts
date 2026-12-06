@@ -89,9 +89,20 @@ test("grandchildren roll up once and the top budget binds them, whatever the chi
   const { dir, env } = freshHome();
   const marker = `gc-${process.pid}-${Date.now()}`;
   const LIMIT = 0.005;
-  const api = await fakeApi((req) => {
+  // Hold each grandkid's first step until both are in. Otherwise a slow start
+  // lets one spend the whole budget first, and the other rightly refuses to start.
+  let arrived = 0;
+  let bothIn!: () => void;
+  const ready = new Promise<void>((r) => (bothIn = r));
+  const api = await fakeApi(async (req) => {
     const role = roleOf(req);
-    if (role === "grandkid") return [sh("true")];
+    if (role === "grandkid") {
+      if (!hasResult(req)) {
+        if (++arrived === 2) bothIn();
+        await Promise.race([ready, new Promise((r) => setTimeout(r, 30_000).unref())]);
+      }
+      return [sh("true")];
+    }
     if (hasResult(req)) return [{ type: "text", text: `${role} done` }];
     if (role === "kid") return [sh(`${fh("grandkid", marker)} & ${fh("grandkid", marker)} & wait`)];
     return [sh(fh("kid", marker, "--max-cost 1"))];
