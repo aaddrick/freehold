@@ -1,4 +1,4 @@
-import { agentOverrides, discoverAgents, resolveAgent, type AgentDefinition } from "../agents.js";
+import { agentExtensionSummary, agentOverrides, discoverAgents, extensionStatus, missingServersText, resolveAgent, type AgentDefinition } from "../agents.js";
 import { childCost, childReports } from "../subagent.js";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import fs from "node:fs";
@@ -64,7 +64,9 @@ interface RunningTool {
 
 function startupNotices(ext: Extensions): Item[] {
   const m = ext.mcp ? mcpSummary(ext.mcp.status) : null;
-  return m ? [{ kind: "notice", level: m.level, text: m.text }] : [];
+  const out: Item[] = m ? [{ kind: "notice", level: m.level, text: m.text }] : [];
+  if (ext.plan?.missing.length && ext.definition) out.push({ kind: "notice", level: "warn", text: missingServersText(ext.definition, ext.plan.missing) });
+  return out;
 }
 
 function banner(meta: SessionMeta, config: Config, resumed: boolean): Item {
@@ -345,12 +347,16 @@ export function App({ initial, resumed, makeClient, ext = {} }: AppProps) {
         case "status":
         case "usage": {
           const m = agent.meter();
+          const hooksConfigured = Object.values(agent.config.hooks ?? {}).reduce((n, specs) => n + (specs?.length ?? 0), 0);
+          const es = extensionStatus(ext.plan, ext.mcp?.status ?? [], hooksConfigured);
           return notice(
             [
               `session  ${agent.meta.id}${agent.meta.title ? ` — ${agent.meta.title}` : ""}`,
               `folder   ${agent.meta.cwd}`,
               `model    ${agent.config.model} · effort ${agent.config.reasoning_effort}`,
               ...(agent.meta.agent ? [`agent    ${agent.meta.agent}${agent.definition ? ` (${agent.definition.path})` : " (definition not found)"}`] : []),
+              `mcp      ${es.mcp}`,
+              `hooks    ${es.hooks}`,
               `context  ${formatTokens(m.contextTokens)} tokens · ${agent.messages.length} messages`,
               `tokens   ${formatTokens(m.inputTokens)} in (${formatTokens(m.cachedTokens)} cached) · ${formatTokens(m.outputTokens)} out`,
               `cost     ${m.costUsd === null ? "unknown" : `$${m.costUsd.toFixed(4)}`}${m.subagentCostUsd > 0 ? ` (sub-agents $${m.subagentCostUsd.toFixed(4)} across ${childReports(agent.meta.id).length})` : ""} · active ${formatDuration(m.elapsedMs)}`,
@@ -459,6 +465,7 @@ export function App({ initial, resumed, makeClient, ext = {} }: AppProps) {
           return;
         case "mcp": {
           const st = ext.mcp?.status ?? [];
+          if (st.length === 0 && ext.plan?.mcpWhy && Object.keys(agent.config.mcp_servers ?? {}).length) return notice(`no MCP servers started in this session (${ext.plan.mcpWhy})`);
           if (st.length === 0) return notice('no MCP servers configured (add "mcp_servers" to ~/.freehold/config.json)');
           const nameWidth = Math.min(24, Math.max(...st.map((s) => s.name.length)));
           const lines = st.map((s) => mcpStatusLine(s, { nameWidth, frame: 0, now: Date.now(), timeoutMs: 0, color: false }).trimStart());
@@ -473,7 +480,7 @@ export function App({ initial, resumed, makeClient, ext = {} }: AppProps) {
           return notice(
             head +
               defs
-                .map((d) => `${d.name}${d.name === agent.definition?.name ? " (this session)" : ""}  ${d.description || "(no description)"}${d.model ? ` · ${d.model}` : ""}\n    ${d.path}`)
+                .map((d) => `${d.name}${d.name === agent.definition?.name ? " (this session)" : ""}  ${d.description || "(no description)"}${d.model ? ` · ${d.model}` : ""}${agentExtensionSummary(d) ? ` · ${agentExtensionSummary(d)}` : ""}\n    ${d.path}`)
                 .join("\n") +
               "\nstart a session as one: freehold --agent NAME · the model starts them with freehold -p --agent NAME",
           );
@@ -492,6 +499,7 @@ export function App({ initial, resumed, makeClient, ext = {} }: AppProps) {
                 .map((c) => `${ev}${spec.matcher ? ` [${spec.matcher}]` : ""}  ${c}`),
             ),
           );
+          if (lines.length && ext.plan && !ext.plan.hooks) lines.unshift(`hooks are off in this session (${ext.plan.hooksWhy}):`);
           return notice(lines.length ? lines.join("\n") : 'no hooks configured (add "hooks" to ~/.freehold/config.json)');
         }
         default: {

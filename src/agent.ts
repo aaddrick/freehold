@@ -5,7 +5,7 @@ import type { Config } from "./config.js";
 import { runBash, truncateOutput, type BashResult } from "./bash.js";
 import { costOf, type UsageLike } from "./pricing.js";
 import { systemPrompt } from "./prompt.js";
-import type { AgentDefinition } from "./agents.js";
+import type { AgentDefinition, ExtensionPlan } from "./agents.js";
 import { childCost, childEnv, reportToParent } from "./subagent.js";
 import { Hooks, type HookOutcome, type HookPayload } from "./hooks.js";
 import type { McpManager } from "./mcp.js";
@@ -99,6 +99,8 @@ export interface Extensions {
   hooks?: Hooks;
   /** Agent definition this session runs as (from --agent). */
   definition?: AgentDefinition;
+  /** What was started and why (definition + flags), for /status. */
+  plan?: ExtensionPlan;
 }
 
 /** A Stop hook may send the model back to work this many times per turn. */

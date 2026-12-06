@@ -9,7 +9,7 @@ import { McpManager } from "./mcp.js";
 import { StartupProgress } from "./ui/startup.js";
 import { EFFORTS, loadConfig, type Config, type Effort } from "./config.js";
 import { createSession, gitRoot, listSessions, loadMeta, type SessionMeta } from "./session.js";
-import { agentMcpServers, agentOverrides, discoverAgents, resolveAgent, type AgentDefinition } from "./agents.js";
+import { agentExtensionSummary, agentOverrides, discoverAgents, missingServersText, planExtensions, resolveAgent, type AgentDefinition, type ExtensionPlan } from "./agents.js";
 import { childCost, lineageFromEnv } from "./subagent.js";
 import { App } from "./ui/App.js";
 
@@ -95,7 +95,10 @@ async function main(): Promise<number> {
   if (!headless && args.positionals[0] === "agents") {
     const defs = discoverAgents(cwd, gitRoot(cwd));
     if (!defs.length) process.stdout.write("no agent definitions (put NAME.md files in .freehold/agents, .claude/agents, or ~/.freehold/agents)\n");
-    for (const d of defs) process.stdout.write(`${d.name}${d.description ? ` — ${d.description}` : ""}\n  ${d.path}\n`);
+    for (const d of defs) {
+      const ext = agentExtensionSummary(d);
+      process.stdout.write(`${d.name}${d.description ? ` — ${d.description}` : ""}\n  ${d.path}${ext ? `\n  ${ext}` : ""}\n`);
+    }
     return 0;
   }
   if (!headless && args.positionals.length) {
@@ -168,12 +171,10 @@ async function main(): Promise<number> {
     depth: lineage.parent ? lineage.depth : undefined,
     agent: agentRef,
   });
-  const ext = await startExtensions(config, sessionCwd, {
-    mcp: !v["no-mcp"],
-    hooks: !v["no-hooks"] && (definition?.hooks ?? true),
-    definition,
-    quiet,
-  });
+  const plan = planExtensions(definition, config, { noMcp: !!v["no-mcp"], noHooks: !!v["no-hooks"] });
+  // The TUI shows this as a notice in the scrollback instead.
+  if (plan.missing.length && headless) process.stderr.write(`! ${missingServersText(definition!, plan.missing)}\n`);
+  const ext = await startExtensions(config, sessionCwd, { plan, definition, quiet });
   const agent = new Agent(meta, config, sdkClient(), ext);
   try {
     return await run(agent, ext, { headless, task, json: !!v.json, resumed, quiet });
@@ -185,13 +186,12 @@ async function main(): Promise<number> {
 async function startExtensions(
   config: Config,
   cwd: string,
-  o: { mcp: boolean; hooks: boolean; definition?: AgentDefinition; quiet: boolean },
+  o: { plan: ExtensionPlan; definition?: AgentDefinition; quiet: boolean },
 ): Promise<Extensions> {
-  const ext: Extensions = { hooks: new Hooks(o.hooks ? config.hooks : {}), definition: o.definition };
-  const { servers: configs, missing } = agentMcpServers(o.definition, config.mcp_servers ?? {});
-  if (missing.length) process.stderr.write(`! agent ${o.definition!.name} wants MCP servers that aren't configured: ${missing.join(", ")}\n`);
+  const ext: Extensions = { hooks: new Hooks(o.plan.hooks ? config.hooks : {}), definition: o.definition, plan: o.plan };
+  const configs = o.plan.servers;
   const servers = Object.keys(configs);
-  if (!o.mcp || servers.length === 0) return ext;
+  if (servers.length === 0) return ext;
   ext.mcp = new McpManager(configs);
   const timeoutMs = McpManager.DEFAULT_TIMEOUT_MS;
   const progress = new StartupProgress(servers, timeoutMs, process.stderr, o.quiet);
