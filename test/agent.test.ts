@@ -55,7 +55,7 @@ test("runs bash, returns the result with a meter, then finishes", async () => {
   assert.match(result.content, /exit code 3/);
   assert.equal(result.is_error, true);
   const meter = (second[2]!.content as any[]).at(-1);
-  assert.match(meter.text, /^<meter>turn 1 · context 1\.0K tokens/);
+  assert.match(meter.text, /^<meter>turn 1 · model \S+ · effort \S+ · context 1\.0K tokens/);
 
   assert.ok(events.some((e) => e.type === "tool_end" && e.result.exitCode === 3));
   assert.ok(events.some((e) => e.type === "text_done" && e.text === "All done."));
@@ -187,9 +187,18 @@ test("pricing and meter", () => {
   assert.equal(c, 24);
   assert.equal(costOf("unknown-model", { input_tokens: 1, output_tokens: 1 }), null);
   assert.match(
-    meterText({ turn: 7, contextTokens: 12345, inputTokens: 1000, cachedTokens: 500, outputTokens: 10, costUsd: 0.5, elapsedMs: 65000, model: "m" }),
-    /turn 7 · context 12\.3K tokens · session 1\.0K in \(50% cached\) \/ 10 out · cost \$0\.5000 · elapsed 1m05s/,
+    meterText({ turn: 7, contextTokens: 12345, inputTokens: 1000, cachedTokens: 500, outputTokens: 10, costUsd: 0.5, subagentCostUsd: 0, elapsedMs: 65000, model: "m", effort: "high" }),
+    /turn 7 · model m · effort high · context 12\.3K tokens · session 1\.0K in \(50% cached\) \/ 10 out · cost \$0\.5000 · elapsed 1m05s/,
   );
+});
+
+test("the meter shows the model and the effort it is sent", () => {
+  const meter = (cfg: Record<string, unknown>) => newAgent([], cfg).agent.meter();
+  const m = meter({ model: "claude-opus-5-5", reasoning_effort: "xhigh" });
+  assert.deepEqual([m.model, m.effort], ["claude-opus-5-5", "xhigh"]);
+  assert.equal(meter({ model: "ollama/qwen3-coder", reasoning_effort: "high" }).effort, null);
+  assert.equal(meter({ model: "openai/o9", reasoning_effort: "max", providers: { openai: { reasoning_effort: true } } }).effort, "high");
+  assert.match(meterText(meter({ model: "ollama/qwen3-coder" })), /model ollama\/qwen3-coder · effort n\/a ·/);
 });
 
 test("a resumed transcript rebuilds the scrollback without harness text", async () => {

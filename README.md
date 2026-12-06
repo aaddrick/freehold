@@ -32,7 +32,7 @@ meter**, and let it decide everything else.
   pairing, rejects invalid JSON (and tells the model so), and shows
   "✎ The model edited its context".
 - **Meter.** After every step the model sees
-  `<meter>context … · session … in (…% cached) / … out · cost $… · elapsed …</meter>`.
+  `<meter>turn … · model … · effort … · context … · session … in (…% cached) / … out · cost $… · elapsed …</meter>`.
 
 ## Run
 

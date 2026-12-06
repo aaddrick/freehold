@@ -51,7 +51,7 @@ export function systemPrompt(transcriptPath: string, extras: PromptExtras = {}):
 
 2. Your own memory. Your entire context lives in ${transcriptPath} as a JSON array of Messages API messages. You may read and edit it with the shell, for example to drop stale tool output or replace old turns with a summary. Edits take effect on your next step. Keep it valid JSON, and keep every tool_use paired with its tool_result. Nothing prunes it for you.
 
-3. A meter. After each step you see <meter> with your context size, tokens, cost and elapsed time. Budget with it.
+3. A meter. After each step you see <meter> with your model, reasoning effort, context size, tokens, cost and elapsed time. Budget with it.
 ${more.length ? `\n${more.join("\n\n")}\n` : ""}
 The user can see your text replies and the titles of your commands. They may send messages while you work; those arrive after your next tool result. Be direct. When you finish, say what you did and anything the user should check.`;
 }

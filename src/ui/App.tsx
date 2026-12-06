@@ -365,6 +365,7 @@ export function App({ initial, resumed, makeClient, ext = {} }: AppProps) {
             agent.config.model = arg;
             agent.meta.model = arg;
             saveMeta(agent.meta);
+            setMeter(agent.meter());
             const priced = costOf(arg, { input_tokens: 0, output_tokens: 0 }, agent.config.providers) !== null;
             notice(`model: ${arg}${priced ? "" : " (not in the price table: cost will show as unknown)"}`);
           } else pickModel();
@@ -373,6 +374,7 @@ export function App({ initial, resumed, makeClient, ext = {} }: AppProps) {
           if (arg) {
             if (!EFFORTS.includes(arg as Effort)) return notice(`effort must be one of ${EFFORTS.join(", ")}`, "warn");
             agent.config.reasoning_effort = arg as Effort;
+            setMeter(agent.meter());
             return notice(`effort: ${arg}`);
           }
           setPicker({
@@ -381,6 +383,7 @@ export function App({ initial, resumed, makeClient, ext = {} }: AppProps) {
             initial: EFFORTS.indexOf(agent.config.reasoning_effort),
             onSelect: (x: Effort) => {
               agent.config.reasoning_effort = x;
+              setMeter(agent.meter());
               setPicker(null);
               notice(`effort: ${x}`);
             },
@@ -874,7 +877,7 @@ export function App({ initial, resumed, makeClient, ext = {} }: AppProps) {
       )}
       <Box justifyContent="space-between" width={width}>
         <Text dimColor>
-          {`${m.model} · ${agent.config.reasoning_effort} · ctx ${formatTokens(m.contextTokens)}${ctxPct} · ${m.costUsd === null ? "cost ?" : `$${m.costUsd.toFixed(3)}`}${jobsRunning ? ` · ${jobsBadge(jobsRunning)}` : ""}`}
+          {`${m.model} · ${m.effort ?? "effort n/a"} · ctx ${formatTokens(m.contextTokens)}${ctxPct} · ${m.costUsd === null ? "cost ?" : `$${m.costUsd.toFixed(3)}`}${jobsRunning ? ` · ${jobsBadge(jobsRunning)}` : ""}`}
         </Text>
         <Text dimColor>{hint ?? "? shortcuts"}</Text>
       </Box>
