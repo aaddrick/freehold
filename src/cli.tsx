@@ -10,7 +10,7 @@ import { StartupProgress } from "./ui/startup.js";
 import { EFFORTS, loadConfig, type Config, type Effort } from "./config.js";
 import { createSession, gitRoot, listSessions, loadMeta, type SessionMeta } from "./session.js";
 import { agentMcpServers, agentOverrides, discoverAgents, resolveAgent, type AgentDefinition } from "./agents.js";
-import { childCost, lineageFromEnv } from "./subagent.js";
+import { alive, childCost, exhausted, lineageFromEnv } from "./subagent.js";
 import { App } from "./ui/App.js";
 
 const USAGE = `freehold — a FreeHand-style terminal coding agent
@@ -123,7 +123,7 @@ async function main(): Promise<number> {
     process.stderr.write(`freehold: sub-agent depth limit reached (max_agent_depth ${base.max_agent_depth}); do this task in the current session\n`);
     return 3;
   }
-  if (lineage.budgetUsd !== null && lineage.budgetUsd <= 0) {
+  if ((lineage.budgetUsd !== null && lineage.budgetUsd <= 0) || exhausted(lineage.budgets)) {
     process.stderr.write("freehold: the parent session's max_cost_usd is used up; not starting a sub-agent\n");
     return 3;
   }
@@ -155,7 +155,6 @@ async function main(): Promise<number> {
     }
   }
   const config = loadConfig({ ...(definition ? agentOverrides(definition) : {}), ...overrides });
-  if (lineage.budgetUsd !== null) config.max_cost_usd = Math.min(config.max_cost_usd ?? Infinity, lineage.budgetUsd);
   const quiet = !!v.quiet || (headless && !!lineage.parent && !v.json);
 
   const resumed = !!meta;
@@ -175,9 +174,24 @@ async function main(): Promise<number> {
     quiet,
   });
   const agent = new Agent(meta, config, sdkClient(), ext);
+  // A sub-agent obeys its own max_cost_usd and, live, every budget above it.
+  if (lineage.parent && meta.parent === lineage.parent) agent.ancestorBudgets = lineage.budgets;
+  // Its sub-agents run in their own process groups, so killing this one (Esc
+  // in the parent) does not reach them: they stop on their own when it's gone.
+  const ppid = lineage.parentPid;
+  const watch: NodeJS.Timeout | null = ppid
+    ? setInterval(() => {
+        if (alive(ppid)) return;
+        clearInterval(watch!);
+        process.stderr.write("freehold: parent process is gone; stopping\n");
+        agent.stop();
+        setTimeout(() => process.exit(130), 3000).unref();
+      }, 500).unref()
+    : null;
   try {
     return await run(agent, ext, { headless, task, json: !!v.json, resumed, quiet });
   } finally {
+    if (watch) clearInterval(watch);
     await Promise.race([ext.mcp?.close(), new Promise((r) => setTimeout(r, 2000))]);
   }
 }

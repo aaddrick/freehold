@@ -63,7 +63,11 @@ export function createSession(cwd: string, model: string, extra: Pick<SessionMet
 
 export function saveMeta(meta: SessionMeta): void {
   meta.updated = new Date().toISOString();
-  fs.writeFileSync(sessionPaths(meta.id).meta, JSON.stringify(meta, null, 2) + "\n");
+  // Write and rename: sub-agents read their ancestors' spend from here while they run.
+  const file = sessionPaths(meta.id).meta;
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(meta, null, 2) + "\n");
+  fs.renameSync(tmp, file);
 }
 
 export function loadMeta(id: string): SessionMeta | null {

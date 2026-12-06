@@ -167,15 +167,28 @@ A resumed session keeps its agent. Flags (`--model`, `--effort`,
 **Sub-agents** are plain `freehold -p` runs started from a session's shell.
 There's no special tool. The system prompt tells the model about it, and its
 first message lists the agent definitions. Commands a session runs get
-`FREEHOLD_PARENT_SESSION`, `FREEHOLD_DEPTH` and `FREEHOLD_BUDGET_USD`, so a
-`freehold` among them:
+`FREEHOLD_PARENT_SESSION`, `FREEHOLD_DEPTH`, `FREEHOLD_PARENT_PID`,
+`FREEHOLD_BUDGETS` and `FREEHOLD_BUDGET_USD`, so a `freehold` among them:
 
 - is quiet: only its final reply on stdout and one `done` line on stderr
   (`--quiet` does this anywhere);
-- counts its cost, its own sub-agents included, in the parent's meter and
-  against the parent's `max_cost_usd`. It refuses to start once that's used up.
-  Parallel children each get the remainder at their start, so they can overshoot
-  a little; the parent still stops at its next step;
+- counts its cost in the parent's meter, and in every session above that.
+  After each step it writes its own spend to its parent's session folder. Totals
+  are summed down the tree when they're read, so each step counts once, even if
+  a middle agent was killed;
+- obeys every budget: its own `max_cost_usd` (from `--max-cost`, its definition
+  or `config.json`) covers it and its sub-agents, and each ancestor's covers
+  that ancestor's whole tree. All of them are checked against live spend before
+  every model call. In effect it gets the smaller of its own limit and what is
+  left above it. It refuses to start once any of them is used up.
+  Parallel agents share one budget. A step that has already started finishes,
+  so the total can go over by at most one step per agent that is running
+  at that moment;
+- stops itself when its parent process is gone. Esc or a command timeout kills
+  a sub-agent's process group, but not its own sub-agents, which run in their
+  own groups. A killed agent keeps the spend of every step it finished; only the
+  step in flight goes unrecorded. `FREEHOLD_BUDGET_USD` just tells it what was
+  left when it started;
 - refuses to start past `max_agent_depth` (default 2; 0 turns sub-agents off);
 - is left out of `-c`, `/resume` and `freehold sessions`
   (`freehold sessions --subagents` shows them). Deleting a session in
