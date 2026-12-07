@@ -25,6 +25,9 @@ export interface DetachedRun {
  * or Esc kills the whole tree. Resolves on the shell's exit, not on pipe close,
  * so a job the model detaches with `&`/nohup does not hold the turn open.
  */
+/** How long to wait for pipes after exit when a detached job still holds them. */
+const DETACHED_GRACE_MS = 250;
+
 export function runBash(
   command: string,
   opts: {
@@ -89,8 +92,22 @@ export function runBash(
       child.unref();
       resolve({ exitCode: code, output, timedOut, aborted, durationMs: Date.now() - start });
     };
-    // Give buffered output a moment to arrive after exit.
-    child.on("exit", (code) => setTimeout(() => finish(code), 30));
+    // Finish once the command has exited and both pipes have closed, so no
+    // output still in flight is lost on a busy machine. A job the command
+    // detached (`&`, nohup) can hold the pipes open; don't wait for it longer
+    // than a moment.
+    let exitCode: number | null | undefined;
+    let openPipes = 2;
+    const pipeClosed = () => {
+      if (--openPipes === 0 && exitCode !== undefined) finish(exitCode);
+    };
+    child.stdout.on("end", pipeClosed);
+    child.stderr.on("end", pipeClosed);
+    child.on("exit", (code) => {
+      exitCode = code;
+      if (openPipes === 0) finish(code);
+      else setTimeout(() => finish(code), DETACHED_GRACE_MS);
+    });
     child.on("error", (err) => {
       output += String(err);
       finish(127);
