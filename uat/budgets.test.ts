@@ -92,7 +92,7 @@ test("budgets: max_cost_usd in config.json limits a run", { timeout: 60_000 }, a
   }
 });
 
-test("budgets: max_turns in config.json limits a headless run", { timeout: 60_000, todo: "issue: headless runs ignore max_turns from config.json (the built-in 1000 wins)" }, async () => {
+test("budgets: max_turns in config.json limits a headless run", { timeout: 60_000 }, async () => {
   const api = await fakeApi(endless);
   try {
     const w = new World();
@@ -146,7 +146,7 @@ test("budgets: for max_cost_usd, a flag beats an agent definition, which beats c
   }
 });
 
-test("budgets: for max_turns, a flag beats an agent definition, which beats config.json", { timeout: 60_000, todo: "issue: headless runs ignore max_turns from an agent definition (the built-in 1000 wins)" }, async () => {
+test("budgets: for max_turns, a flag beats an agent definition, which beats config.json", { timeout: 60_000 }, async () => {
   const api = await fakeApi(endless);
   try {
     const w = new World();
