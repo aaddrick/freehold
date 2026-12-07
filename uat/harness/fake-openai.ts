@@ -2,14 +2,15 @@
 // for tests of other providers. Point a provider's `base_url` at `url`.
 // `reply(request)` decides the content blocks, as with fakeApi; a "thinking"
 // block is streamed as `reasoning_content`. Every request is recorded, with its
-// path in `paths` and its HTTP headers in `headers`.
+// path in `paths` and its HTTP headers in `headers`. `usage` is the usage
+// reported for every call; extra fields (e.g. prompt_tokens_details) are sent as given.
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import type { Block } from "./fake-api.js";
 
 export async function fakeOpenAI(
   reply: (req: any) => Block[] | Promise<Block[]>,
-  opts: { usage?: { prompt_tokens: number; completion_tokens: number } } = {},
+  opts: { usage?: { prompt_tokens: number; completion_tokens: number; [field: string]: unknown } } = {},
 ): Promise<{ url: string; requests: any[]; paths: string[]; headers: http.IncomingHttpHeaders[]; close: () => Promise<void> }> {
   const requests: any[] = [];
   const paths: string[] = [];

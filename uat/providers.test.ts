@@ -251,6 +251,60 @@ test("provider-config: price makes the meter's cost real; without it the meter s
   }
 });
 
+test("provider-config: cached tokens the server reports are counted and show as the meter's cached share", { timeout: 60_000 }, async () => {
+  const usage = { prompt_tokens: 1000, completion_tokens: 20, prompt_tokens_details: { cached_tokens: 800 } };
+  const oa = await fakeOpenAI(oneCommand("echo hi"), { usage });
+  const plain = await fakeOpenAI(oneCommand("echo hi"));
+  const w = new World();
+  w.configure({
+    providers: {
+      caching: { base_url: oa.url, price: { input: 2, output: 10, cache_read: 0.5 } },
+      plain: { base_url: plain.url, price: { input: 2, output: 10, cache_read: 0.5 } },
+    },
+  });
+  try {
+    const r = await w.run(["-p", "hello", "-m", "caching/m"]);
+    assert.equal(r.code, 0, r.stderr);
+    const meter = meterIn(oa.requests[1]);
+    assert.match(meter, /session 1(\.0)?K in \(80% cached\)/);
+    // 200 * $2/M + 800 * $0.5/M + 20 * $10/M = $0.0010
+    assert.match(meter, /· cost \$0\.0010\b/);
+    const p = await w.run(["-p", "hello", "-m", "plain/m"]);
+    assert.equal(p.code, 0, p.stderr);
+    assert.match(meterIn(plain.requests[1]), /\(0% cached\)/, "nothing cached when the server reports none");
+  } finally {
+    await oa.close();
+    await plain.close();
+  }
+});
+
+test("provider-config: calls to a provider without price count as $0 toward max_cost_usd", { timeout: 60_000 }, async () => {
+  // Three bash calls, then an answer: four model calls in all.
+  const steps = (req: any): Block[] => {
+    const done = req.messages.filter((m: any) => m.role === "tool").length;
+    return done >= 3 ? text("all done") : [{ type: "tool_use", id: `t${done}`, name: "bash", input: { command: "echo hi", description: "run it" } }];
+  };
+  const unpriced = await fakeOpenAI(steps);
+  const priced = await fakeOpenAI(steps);
+  const w = new World();
+  w.configure({ providers: { unpriced: { base_url: unpriced.url }, priced: { base_url: priced.url, price: { input: 2, output: 10 } } } });
+  try {
+    const r = await w.run(["-p", "loop", "-m", "unpriced/m", "--max-cost", "0.000001"]);
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(r.stdout.trim(), "all done");
+    assert.equal(unpriced.requests.length, 4);
+    assert.doesNotMatch(r.stderr, /max_cost_usd/);
+    // The same limit stops a priced provider after its first call.
+    const p = await w.run(["-p", "loop", "-m", "priced/m", "--max-cost", "0.000001"]);
+    assert.equal(p.code, 1, p.stderr);
+    assert.match(p.stderr, /max_cost_usd .* reached/);
+    assert.equal(priced.requests.length, 1);
+  } finally {
+    await unpriced.close();
+    await priced.close();
+  }
+});
+
 test("provider-config: reasoning_effort true sends the effort (high for high and above) and the meter shows it", { timeout: 60_000 }, async () => {
   const cases: [string | null, string][] = [["low", "low"], ["medium", "medium"], ["high", "high"], ["xhigh", "high"], ["max", "high"], [null, "high"]];
   for (const [given, sent] of cases) {
