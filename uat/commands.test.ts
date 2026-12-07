@@ -477,7 +477,7 @@ for (const cmd of ["/quit", "/exit"]) {
   });
 }
 
-test("quit-command: after /new the resume hint names the new session", { ...opts, todo: "issue #19: the resume hint names the session the TUI started with" }, async () => {
+test("quit-command: after /new the resume hint names the new session", opts, async () => {
   const t = new World().term();
   try {
     await ready(t);
@@ -488,6 +488,56 @@ test("quit-command: after /new the resume hint names the new session", { ...opts
     const second = bannerId(t);
     assert.notEqual(second, first);
     await t.submit("/quit");
+    assert.equal(await t.exitWithin(15_000), 0);
+    assert.ok(t.text().includes(`resume with: freehold --resume ${second}`), t.text().slice(-1000));
+  } finally {
+    await t.kill();
+  }
+});
+
+test("quit-command: after /resume the resume hint names the resumed session", opts, async () => {
+  const api = await fakeApi(() => text("noted"));
+  const w = new World();
+  const env = { ANTHROPIC_BASE_URL: api.url };
+  const t0 = await w.run(["-p", "remember the word pelican"], { env });
+  assert.equal(t0.code, 0, t0.stderr);
+  const pelican = headlessId(t0.stderr);
+  const t = w.term([], { env });
+  try {
+    await ready(t);
+    const first = bannerId(t);
+    assert.notEqual(first, pelican);
+    await t.submit("/resume");
+    await t.waitFor("the resume list", () => t.frame().includes("remember the word pelican"));
+    t.send("pelican");
+    await t.waitFor("the filter", () => t.frame().includes("filter: pelican"));
+    t.send("\r");
+    await t.waitFor("the resumed session", () => t.text().includes(`resumed session ${pelican}`) && t.frame().includes(PROMPT));
+    await t.submit("/quit");
+    assert.equal(await t.exitWithin(15_000), 0);
+    assert.ok(t.text().includes(`resume with: freehold --resume ${pelican}`), t.text().slice(-1000));
+    assert.ok(!t.text().includes(`resume with: freehold --resume ${first}`), "the starting session isn't named");
+  } finally {
+    await t.kill();
+    await api.close();
+  }
+});
+
+// ---- ctrl-c-quits (after a session switch) --------------------------------
+
+test("ctrl-c-quits: after /new the resume hint names the new session", opts, async () => {
+  const t = new World().term();
+  try {
+    await ready(t);
+    const first = bannerId(t);
+    const mark = t.raw.length;
+    await t.submit("/new");
+    await t.waitFor("a new banner", () => /session \S+ · \? for shortcuts/.test(t.text(mark)) && t.frame().includes(PROMPT));
+    const second = bannerId(t);
+    assert.notEqual(second, first);
+    t.send("\x03");
+    await t.waitFor("the quit hint", () => t.frame().includes("again to quit"));
+    t.send("\x03");
     assert.equal(await t.exitWithin(15_000), 0);
     assert.ok(t.text().includes(`resume with: freehold --resume ${second}`), t.text().slice(-1000));
   } finally {
