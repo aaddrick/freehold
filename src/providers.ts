@@ -39,6 +39,14 @@ export function allProviders(user: Record<string, Partial<ProviderConfig>> = {})
   return out;
 }
 
+/** A `NAME/model` id whose NAME is neither built in nor configured. Retrying can't help. */
+export class UnknownProviderError extends Error {
+  constructor(name: string, id: string, providers: Record<string, ProviderConfig>) {
+    super(`Unknown provider "${name}" in model "${id}". Known providers: ${Object.keys(providers).join(", ")}.`);
+    this.name = "UnknownProviderError";
+  }
+}
+
 /** `ollama/qwen3-coder` -> { provider, model: "qwen3-coder" }; null for Anthropic models. */
 export function splitModel(
   id: string,
@@ -48,9 +56,7 @@ export function splitModel(
   if (slash <= 0) return null;
   const name = id.slice(0, slash);
   const provider = providers[name];
-  if (!provider) {
-    throw new Error(`Unknown provider "${name}" in model "${id}". Known providers: ${Object.keys(providers).join(", ")}.`);
-  }
+  if (!provider) throw new UnknownProviderError(name, id, providers);
   return { name, provider, model: id.slice(slash + 1) };
 }
 
