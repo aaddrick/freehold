@@ -2,6 +2,16 @@
 
 How to install, run and test freehold, and the command-line forms it accepts.
 
+freehold needs Node 22 or newer. Install it from npm:
+
+```sh
+npm install -g @aaddrick/freehold
+ant auth login        # or: export ANTHROPIC_API_KEY=...
+freehold --help
+```
+
+To work on it, run it from a clone of this repo instead:
+
 ```sh
 npm install
 ant auth login        # or: export ANTHROPIC_API_KEY=...
@@ -17,8 +27,9 @@ npm run build && node dist/cli.js --help
 `npm run test:uat` checks freehold against its intents: short statements of
 what it promises, each proven by black-box tests that drive the built CLI
 headless and in a pseudo-terminal (through a small python3 helper, no native
-modules). It makes no network calls; the TUI tests skip themselves when
-python3 is missing. See [Intents and acceptance tests](uat.md). CI
+modules). The only network use is the npm package test, which packs freehold
+and installs it with its dependencies from the npm registry. The TUI tests skip
+themselves when python3 is missing. See [Intents and acceptance tests](uat.md). CI
 (`.github/workflows/ci.yml`) runs typecheck, the unit tests, the acceptance
 tests and the build on Ubuntu and macOS with Node 22 and 24, and checks that
 changes to existing intents and acceptance tests follow the rules in uat.md.

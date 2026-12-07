@@ -1,7 +1,41 @@
 {
-  "name": "freehold",
+  "name": "@aaddrick/freehold",
   "version": "0.1.0",
   "description": "A FreeHand-style terminal coding agent TUI built on Ink",
+  "keywords": [
+    "ai",
+    "agent",
+    "coding-agent",
+    "cli",
+    "tui",
+    "claude",
+    "anthropic",
+    "mcp"
+  ],
+  "author": "aaddrick <aaddrick@gmail.com>",
+  "license": "MIT",
+  "homepage": "https://github.com/aaddrick/freehold#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/aaddrick/freehold.git"
+  },
+  "bugs": {
+    "url": "https://github.com/aaddrick/freehold/issues"
+  },
+  "type": "module",
+  "bin": {
+    "freehold": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "!dist/**/*.map"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
     "dev": "tsx src/cli.tsx",
     "build": "tsc -p .",
@@ -10,10 +44,9 @@
     "test": "tsx --test test/*.test.ts",
     "test:uat": "npm run build && node uat/harness/check.mjs intents && tsx --test uat/*.test.ts",
     "uat:guard": "node uat/harness/check.mjs guard",
-    "demo": "tsx test/demo-launch.tsx"
+    "demo": "tsx test/demo-launch.tsx",
+    "prepack": "npm run build"
   },
-  "license": "MIT",
-  "type": "module",
   "dependencies": {
     "@anthropic-ai/sdk": "^1.17.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
@@ -26,11 +59,5 @@
     "@types/react": "^19.3.3",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2"
-  },
-  "bin": {
-    "freehold": "dist/cli.js"
-  },
-  "engines": {
-    "node": ">=22"
   }
 }

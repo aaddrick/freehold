@@ -59,7 +59,9 @@ npm run test:uat     # builds, checks intents against tests, runs the tests
 npm run uat:guard    # checks this branch's commits against the rule below
 ```
 
-The TUI tests need python3 and skip themselves without it.
+The TUI tests need python3 and skip themselves without it. The npm package
+test packs a copy of the checkout and installs the package, so it needs npm and
+the npm registry.
 
 ## Changing the contract
 

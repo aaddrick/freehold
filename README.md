@@ -42,9 +42,16 @@ meter**, and let it decide everything else.
 ## Run
 
 ```sh
-npm install
+npm install -g @aaddrick/freehold     # needs Node 22 or newer
 ant auth login        # or: export ANTHROPIC_API_KEY=...
                       # (or -m ollama/MODEL, openai/MODEL: see docs/providers.md)
+freehold              # interactive TUI in the current folder
+```
+
+From a clone of this repo instead:
+
+```sh
+npm install
 npm run dev           # interactive TUI in the current folder
 npm run demo          # the TUI against a scripted fake model: no API key, no cost
 ```
