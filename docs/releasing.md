@@ -1,0 +1,56 @@
+# Releasing
+
+Releases are automatic. Once a day the Release workflow
+(`.github/workflows/release.yml`) looks at `main`, and if anything merged since
+the last release and CI passed on it, it releases. Nobody cuts releases by hand.
+
+A release is:
+
+- `@aaddrick/freehold` on npm at the new version, published from CI with
+  provenance,
+- a `vX.Y.Z` tag and a GitHub release with notes,
+- a "Released in vX.Y.Z" comment on every issue the release closes.
+
+No release happens on a day with no changes, or when CI on `main` failed or is
+still running. The next day's run picks it up.
+
+## Versions
+
+The version comes from the issues the release closes, found through
+`Fixes #N` (or `Closes`, `Resolves`) in its commits:
+
+| The release closes                       | Bump                          |
+| ---------------------------------------- | ----------------------------- |
+| a `breaking` issue                       | major (minor while below 1.0) |
+| an `enhancement` issue                   | minor                         |
+| only bugs, other issues, or no issue     | patch                         |
+
+The first release is 0.1.0. So label issues before they're worked: the label
+decides the version.
+
+`package.json` in the repo says `0.0.0-development`. The release sets the real
+version only in what it publishes, so nothing commits back to `main`. The tags
+are the record of what was released.
+
+## Release notes
+
+The notes list the closed issues by title, new behavior (`enhancement`,
+`breaking`) first, then fixes, then the commits that closed no issue. Merge
+commits aren't listed. Good issue titles make good release notes.
+
+## Running it by hand
+
+Run the workflow from the Actions tab (Release, "Run workflow") to release
+without waiting for the schedule. It still releases only if there are changes
+and CI passed. Every step skips work that's already done, so a run that failed
+partway can simply be run again.
+
+`node scripts/release.mjs plan` shows locally what the next release would be.
+It needs `gh` signed in.
+
+## Publishing to npm
+
+The workflow publishes with npm trusted publishing: npm trusts this repo's
+Release workflow, so no npm token is stored. If an `NPM_TOKEN` secret is set,
+it's used instead, which is how the very first release gets out before the
+package exists on npm.

@@ -1,0 +1,132 @@
+#!/usr/bin/env node
+// Plans and announces releases. The Release workflow (.github/workflows/release.yml)
+// runs it on main; see docs/releasing.md.
+//
+//   node scripts/release.mjs plan            JSON on stdout: { release, reason, version, tag, sha, issues, notes }
+//   node scripts/release.mjs announce vX.Y.Z  comment on each issue the release closed, once
+//
+// It reads the git history of the current folder and asks GitHub through `gh`.
+import { execFileSync } from "node:child_process";
+
+const PACKAGE = "@aaddrick/freehold";
+const FIRST = "0.1.0";
+const CLOSES = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)/gi;
+
+const git = (...args) => execFileSync("git", args, { encoding: "utf8" }).trim();
+const gh = (...args) => execFileSync("gh", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+const ghJson = (...args) => JSON.parse(gh(...args));
+
+const parse = (v) => v.replace(/^v/, "").split(".").map(Number);
+const valid = (tag) => /^v\d+\.\d+\.\d+$/.test(tag);
+const newer = (a, b) => {
+  const [x, y] = [parse(a), parse(b)];
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i];
+  return false;
+};
+
+/** The newest vX.Y.Z tag reachable from `ref`, if any. */
+function lastTag(ref) {
+  const tags = git("tag", "--merged", ref, "--list", "v*").split("\n").filter(valid);
+  return tags.reduce((best, t) => (!best || newer(t, best) ? t : best), undefined);
+}
+
+/** Commits after `from` up to `to`, without merges: { sha, subject, issues }. */
+function commits(from, to) {
+  const range = from ? `${from}..${to}` : to;
+  const out = git("log", "--no-merges", "--format=%H%x1f%s%x1f%B%x1e", range);
+  return out
+    .split("\x1e")
+    .map((c) => c.trim())
+    .filter(Boolean)
+    .map((c) => {
+      const [sha, subject, body] = c.split("\x1f");
+      return { sha, subject, issues: [...new Set([...body.matchAll(CLOSES)].map((m) => Number(m[1])))] };
+    });
+}
+
+function issue(n) {
+  try {
+    const i = ghJson("issue", "view", String(n), "--json", "number,title,labels,state");
+    return { number: n, title: i.title, labels: i.labels.map((l) => l.name) };
+  } catch {
+    return { number: n, title: `#${n}`, labels: [] }; // gone or in another repo: still list it
+  }
+}
+
+function bump(from, issues) {
+  if (!from) return FIRST;
+  const [major, minor, patch] = parse(from);
+  const has = (label) => issues.some((i) => i.labels.includes(label));
+  if (has("breaking")) return major >= 1 ? `${major + 1}.0.0` : `${major}.${minor + 1}.0`;
+  if (has("enhancement")) return `${major}.${minor + 1}.0`;
+  return `${major}.${minor}.${patch + 1}`;
+}
+
+function notes(version, issues, others) {
+  const isNew = (i) => i.labels.includes("enhancement") || i.labels.includes("breaking");
+  const line = (i) => `- ${i.title} (#${i.number})${i.labels.includes("breaking") ? " **(breaking)**" : ""}`;
+  const sections = [
+    ["New", issues.filter(isNew).map(line)],
+    ["Fixes", issues.filter((i) => !isNew(i)).map(line)],
+    ["Other changes", others.map((c) => `- ${c.subject} (${c.sha.slice(0, 7)})`)],
+  ];
+  const body = sections.filter(([, lines]) => lines.length).map(([title, lines]) => `## ${title}\n\n${lines.join("\n")}`);
+  return [...body, `Install: \`npm install -g ${PACKAGE}@${version}\``].join("\n\n") + "\n";
+}
+
+/** Has CI finished green on this commit? Returns a reason when it hasn't. */
+function ciProblem(sha) {
+  let runs;
+  try {
+    runs = ghJson("run", "list", "--workflow", "ci.yml", "--commit", sha, "--json", "status,conclusion", "--limit", "20");
+  } catch (err) {
+    return `couldn't read CI for ${sha.slice(0, 7)}: ${String(err.stderr || err.message).trim()}`;
+  }
+  if (runs.length === 0) return `CI hasn't run on ${sha.slice(0, 7)}`;
+  const latest = runs[0];
+  if (latest.status !== "completed") return `CI is still running on ${sha.slice(0, 7)}`;
+  if (latest.conclusion !== "success") return `CI ${latest.conclusion} on ${sha.slice(0, 7)}`;
+}
+
+function plan() {
+  const sha = git("rev-parse", "HEAD");
+  const from = lastTag(sha);
+  const changes = commits(from, sha);
+  if (from && changes.length === 0) return { release: false, reason: `no changes since ${from}`, sha };
+  const problem = ciProblem(sha);
+  if (problem) return { release: false, reason: problem, sha };
+  const numbers = [...new Set(changes.flatMap((c) => c.issues))].sort((a, b) => a - b);
+  const issues = numbers.map(issue);
+  const version = bump(from, issues);
+  const others = changes.filter((c) => c.issues.length === 0);
+  return { release: true, reason: from ? `changes since ${from}` : "first release", version, tag: `v${version}`, sha, from: from ?? null, issues: numbers, notes: notes(version, issues, others) };
+}
+
+function announce(tag) {
+  if (!valid(tag)) throw new Error(`not a release tag: ${tag}`);
+  const from = lastTag(`${tag}^`);
+  const numbers = [...new Set(commits(from, tag).flatMap((c) => c.issues))];
+  const version = tag.slice(1);
+  const repo = process.env.GITHUB_REPOSITORY;
+  const link = repo ? `[${tag}](${process.env.GITHUB_SERVER_URL ?? "https://github.com"}/${repo}/releases/tag/${tag})` : tag;
+  const marker = `<!-- freehold-release ${tag} -->`;
+  for (const n of numbers) {
+    let comments;
+    try {
+      comments = ghJson("issue", "view", String(n), "--json", "comments").comments;
+    } catch {
+      continue; // not an issue in this repo
+    }
+    if (comments.some((c) => c.body.includes(marker))) continue;
+    gh("issue", "comment", String(n), "--body", `Released in ${link}: \`npm install -g ${PACKAGE}@${version}\`\n\n${marker}`);
+    process.stderr.write(`commented on #${n}\n`);
+  }
+}
+
+const [cmd, arg] = process.argv.slice(2);
+if (cmd === "plan") process.stdout.write(JSON.stringify(plan(), null, 2) + "\n");
+else if (cmd === "announce" && arg) announce(arg);
+else {
+  process.stderr.write("usage: release.mjs plan | announce vX.Y.Z\n");
+  process.exit(2);
+}

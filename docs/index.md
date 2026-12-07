@@ -29,5 +29,7 @@ quickstart lives here, grouped by what you're trying to do.
 
 - [Contributing](../CONTRIBUTING.md): issues, development, commits, and
   [instructions for coding agents](../AGENTS.md).
+- [Releasing](releasing.md): the daily release, how versions are chosen, and
+  publishing to npm.
 - [Notes](notes.md): thinking blocks after self-edits, refusal fallback, and
   what is not implemented from FreeHand.

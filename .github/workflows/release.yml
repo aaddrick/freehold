@@ -1,0 +1,96 @@
+name: Release
+
+# Once a day, if main changed since the last release and CI passed on it:
+# publish @aaddrick/freehold, tag and release on GitHub, and tell the closed
+# issues. Every step skips work that's already done, so a failed run can just
+# be run again. See docs/releasing.md.
+
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write # tags and GitHub releases
+      issues: write # "Released in" comments
+      actions: read # CI results
+      id-token: write # npm trusted publishing and provenance
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          cache: npm
+
+      - name: Plan
+        id: plan
+        run: |
+          node scripts/release.mjs plan > plan.json
+          cat plan.json
+          jq -r '"release=\(.release)", "version=\(.version // "")", "tag=\(.tag // "")", "sha=\(.sha)"' plan.json >> "$GITHUB_OUTPUT"
+          jq -r '.notes // ""' plan.json > notes.md
+          echo "$(jq -r .reason plan.json)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish to npm
+        if: steps.plan.outputs.release == 'true'
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if npm view "@aaddrick/freehold@$VERSION" version >/dev/null 2>&1; then
+            echo "@aaddrick/freehold@$VERSION is already on npm"
+            exit 0
+          fi
+          npm install -g npm@latest
+          npm ci
+          npm version "$VERSION" --no-git-tag-version --allow-same-version
+          npm publish --provenance --access public
+
+      - name: Check the published package
+        if: steps.plan.outputs.release == 'true'
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: |
+          for i in $(seq 1 20); do
+            if npm install -g "@aaddrick/freehold@$VERSION" --no-audit --no-fund >/dev/null 2>&1; then break; fi
+            echo "not installable yet, waiting"; sleep 15
+          done
+          test "$(freehold --version)" = "$VERSION"
+          freehold --help >/dev/null
+
+      - name: Tag and create the GitHub release
+        if: steps.plan.outputs.release == 'true'
+        env:
+          TAG: ${{ steps.plan.outputs.tag }}
+          SHA: ${{ steps.plan.outputs.sha }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "$TAG is already released"
+            exit 0
+          fi
+          gh release create "$TAG" --target "$SHA" --title "$TAG" --notes-file notes.md
+
+      - name: Tell the closed issues
+        if: steps.plan.outputs.release == 'true'
+        env:
+          TAG: ${{ steps.plan.outputs.tag }}
+        run: |
+          git fetch --tags --force
+          node scripts/release.mjs announce "$TAG"
