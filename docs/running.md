@@ -5,10 +5,12 @@ How to install, run and test freehold, and the command-line forms it accepts.
 ```sh
 npm install
 ant auth login        # or: export ANTHROPIC_API_KEY=...
+                      # (OPENAI_API_KEY for openai/ models: see providers.md)
 npm run dev           # interactive TUI in the current folder
 npm run demo          # the TUI against a scripted fake model: no API key, no cost
 npm test
 npm run test:uat      # builds, then the acceptance tests: intents, headless runs, the TUI in a pty
+npm run uat:guard     # checks this branch's changes to existing intents and tests
 npm run build && node dist/cli.js --help
 ```
 
@@ -26,7 +28,26 @@ freehold                      new session here
 freehold -c / --resume ID     continue
 freehold -p "task" [--json]   headless (activity on stderr, reply on stdout; JSONL with --json)
 git diff | freehold -p -      task from stdin
-freehold sessions [--all]
+freehold -a NAME              run as an agent definition (see agents.md)
+freehold sessions [--all]     list sessions (--subagents includes sub-agent runs)
+freehold agents               list agent definitions
 ```
 
-Headless exit codes: 0 ok, 1 error or limit, 2 could not start, 130 interrupted.
+Options (also in `freehold --help`; with `-p` they can go before or after the task):
+
+```
+-m, --model ID          model (default claude-opus-5-5; NAME/model for other providers)
+-e, --effort LEVEL      low|medium|high|xhigh|max
+-C, --cwd DIR           working folder
+-a, --agent NAME|FILE   run as an agent definition
+--no-mcp                don't start the configured MCP servers
+--no-hooks              don't run the configured hooks
+-q, --quiet             headless: only errors on stderr (default for sub-agents)
+--max-turns N           stop after N model calls (headless default 1000)
+--max-cost USD          stop when the session costs this much
+```
+
+Sessions and settings live in `~/.freehold`, or `$FREEHOLD_HOME` when it's set.
+
+Headless exit codes: 0 ok, 1 error or limit, 2 could not start, 3 a sub-agent
+refused to start (depth limit or budget used up), 130 interrupted.
