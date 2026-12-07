@@ -9,6 +9,7 @@ import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { z } from "zod";
 import { homeDir, type McpServerConfig } from "./config.js";
+import { VERSION } from "./version.js";
 
 type Tool = Anthropic.Beta.Messages.BetaTool;
 type ToolResultContent = Exclude<Anthropic.Beta.Messages.BetaToolResultBlockParam["content"], string | undefined>;
@@ -337,7 +338,7 @@ export class McpManager {
       Object.entries(this.configs).map(async ([name, cfg]) => {
         if (cfg.disabled) return;
         const log = "url" in cfg ? undefined : this.logPath(name);
-        const client = new Client({ name: "freehold", version: "0.1.0" });
+        const client = new Client({ name: "freehold", version: VERSION });
         this.connecting.add(client);
         try {
           const transport = this.transport(name, cfg, opts.cwd);

@@ -56,6 +56,7 @@ Options (also in `freehold --help`; with `-p` they can go before or after the ta
 -q, --quiet             headless: only errors on stderr (default for sub-agents)
 --max-turns N           stop after N model calls (headless default 1000)
 --max-cost USD          stop when the session costs this much
+--version               print the version
 ```
 
 Sessions and settings live in `~/.freehold`, or `$FREEHOLD_HOME` when it's set.
