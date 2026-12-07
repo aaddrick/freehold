@@ -118,7 +118,6 @@ async function main(): Promise<number> {
     overrides.reasoning_effort = v.effort as Effort;
   }
   if (v["max-turns"]) overrides.max_turns = Number(v["max-turns"]);
-  else if (headless) overrides.max_turns = 1000;
   if (v["max-cost"]) overrides.max_cost_usd = Number(v["max-cost"]);
 
   // Sub-agent checks: depth and the parent's remaining budget.
@@ -160,6 +159,8 @@ async function main(): Promise<number> {
     }
   }
   const config = loadConfig({ ...(definition ? agentOverrides(definition) : {}), ...overrides });
+  // Headless runs get a turn limit when neither the flag, the definition nor config.json sets one.
+  if (headless && config.max_turns == null) config.max_turns = 1000;
   const quiet = !!v.quiet || (headless && !!lineage.parent && !v.json);
 
   const resumed = !!meta;
