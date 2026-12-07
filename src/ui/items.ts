@@ -11,7 +11,8 @@ export interface ToolCall {
 }
 
 export type Item =
-  | { kind: "banner"; text: string }
+  /** `head` follows the name on the first line; `text` is the lines below it. */
+  | { kind: "banner"; head: string; text: string }
   | { kind: "user"; text: string; queued?: boolean }
   | { kind: "assistant"; text: string }
   | { kind: "thinking"; text: string }

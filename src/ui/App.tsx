@@ -78,7 +78,8 @@ function startupNotices(ext: Extensions): Item[] {
 function banner(meta: SessionMeta, config: Config, resumed: boolean): Item {
   return {
     kind: "banner",
-    text: `freehold · ${config.model} · effort ${config.reasoning_effort}${meta.agent ? ` · agent ${meta.agent}` : ""}\n${meta.cwd}\n${resumed ? `resumed session ${meta.id}` : `session ${meta.id}`} · ? for shortcuts · /help for commands`,
+    head: `${config.model} · effort ${config.reasoning_effort}${meta.agent ? ` · agent ${meta.agent}` : ""}`,
+    text: `${meta.cwd}\n${resumed ? `resumed session ${meta.id}` : `session ${meta.id}`} · ? for shortcuts · /help for commands`,
   };
 }
 

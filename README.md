@@ -1,4 +1,4 @@
-# freehold
+<h1 align="center"><img src="docs/assets/logo.svg" alt="freehold" width="420"></h1>
 
 A terminal coding agent in the style of Microsoft Research's
 [FreeHand](https://microsoft.github.io/FreeHand/). It is built on
