@@ -141,11 +141,9 @@ export class Term {
     this.proc.stdin!.write(keys);
   }
 
-  /** Type a line and press Enter (the pause lets the input settle first). */
+  /** Type a line and press Enter. */
   async submit(line: string): Promise<void> {
-    this.send(line);
-    await sleep(200);
-    this.send("\r");
+    this.send(line + "\r");
   }
 
   async waitFor(what: string, ok: () => boolean, timeoutMs = 30_000): Promise<void> {

@@ -123,7 +123,14 @@ export function App({ initial, resumed, makeClient, ext = {} }: AppProps) {
   const [status, setStatus] = useState<Status>("idle");
   const [turnStart, setTurnStart] = useState(0);
   const [meter, setMeter] = useState<Meter>(initial.meter());
-  const [ed, setEd] = useState<E.EditorState>(E.empty);
+  const [ed, setEdState] = useState<E.EditorState>(E.empty);
+  // The input as of the last key, not the last render: one read from the
+  // terminal can carry several keys, and each must see what the ones before it did.
+  const edRef = useRef(ed);
+  const setEd = useCallback((next: E.EditorState | ((s: E.EditorState) => E.EditorState)) => {
+    edRef.current = typeof next === "function" ? next(edRef.current) : next;
+    setEdState(edRef.current);
+  }, []);
   const [showFull, setShowFull] = useState(false);
   const [overlay, setOverlay] = useState<string | null>(null);
   const [picker, setPicker] = useState<PickerProps<any> | null>(null);
@@ -599,9 +606,10 @@ export function App({ initial, resumed, makeClient, ext = {} }: AppProps) {
   );
 
   const submit = useCallback(async () => {
-    const text = ed.text.trim();
+    const typed = edRef.current.text;
+    const text = typed.trim();
     if (!text) return;
-    history.current.add(ed.text);
+    history.current.add(typed);
     histPos.current = null;
     setEd(E.empty);
     setHint(null);
@@ -621,7 +629,7 @@ export function App({ initial, resumed, makeClient, ext = {} }: AppProps) {
     push({ kind: "user", text, queued: agent.running });
     agent.send(text);
     setQueued([...agent.queued]);
-  }, [ed, agent, push, runSlash]);
+  }, [agent, push, runSlash, setEd]);
 
   usePaste(
     (text) => {
@@ -632,6 +640,7 @@ export function App({ initial, resumed, makeClient, ext = {} }: AppProps) {
 
   useInput(
     (input, key) => {
+      const ed = edRef.current;
       // History search mode (Ctrl-R).
       if (search) {
         if (key.escape || (key.ctrl && input === "g") || (key.ctrl && input === "c")) return setSearch(null);
@@ -776,9 +785,15 @@ export function App({ initial, resumed, makeClient, ext = {} }: AppProps) {
       if (key.tab) return setEd((s) => E.insert(s, "  "));
       if (input && !key.ctrl && !key.meta) {
         setHint(null);
-        // A multi-character chunk is unbracketed paste: keep its line breaks
-        // as newlines rather than submitting.
-        setEd((s) => E.insert(s, input.replace(/\r\n?/g, "\n")));
+        // Several keys can arrive in one read (a busy TUI, a fast typist, a
+        // slow link), and Enter isn't split out of them. Paste comes through
+        // usePaste, so a carriage return here is Enter: send what's before it
+        // and keep typing what's after it.
+        const lines = input.split(/\r\n?/);
+        lines.forEach((line, i) => {
+          if (i > 0) void submit();
+          if (line) setEd((s) => E.insert(s, line));
+        });
       }
     },
     { isActive: !picker },
