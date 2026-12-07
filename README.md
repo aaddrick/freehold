@@ -84,3 +84,5 @@ The rest of the manual lives in [docs/](docs/index.md):
 
 Contributing? See [CONTRIBUTING.md](CONTRIBUTING.md). Coding agents also read
 [AGENTS.md](AGENTS.md).
+
+freehold is released under the [MIT License](LICENSE).
