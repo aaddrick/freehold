@@ -1,0 +1,133 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="520" height="400" viewBox="0 0 520 400" role="img" aria-label="freehold">
+  <rect x="1" y="1" width="518" height="398" rx="16" fill="#0d1117" stroke="#30363d" stroke-width="2"/>
+  <g transform="translate(27.5 5) scale(1.25)" shape-rendering="geometricPrecision">
+    <rect x="0" y="12" width="12" height="12" fill="#22b8cf"/>
+    <rect x="24" y="12" width="12" height="12" fill="#22b8cf"/>
+    <rect x="48" y="12" width="12" height="12" fill="#22b8cf"/>
+    <rect x="72" y="12" width="12" height="12" fill="#22b8cf"/>
+    <rect x="144" y="12" width="12" height="12" fill="#22b8cf"/>
+    <rect x="168" y="12" width="12" height="12" fill="#22b8cf"/>
+    <rect x="192" y="12" width="12" height="12" fill="#22b8cf"/>
+    <rect x="216" y="12" width="12" height="12" fill="#22b8cf"/>
+    <rect x="288" y="12" width="12" height="12" fill="#22b8cf"/>
+    <rect x="312" y="12" width="12" height="12" fill="#22b8cf"/>
+    <rect x="336" y="12" width="12" height="12" fill="#22b8cf"/>
+    <rect x="360" y="12" width="12" height="12" fill="#22b8cf"/>
+    <rect x="0" y="24" width="84" height="24" fill="#22b8cf"/>
+    <rect x="144" y="24" width="84" height="24" fill="#22b8cf"/>
+    <rect x="288" y="24" width="84" height="24" fill="#22b8cf"/>
+    <rect x="0" y="48" width="12" height="24" fill="#22b8cf"/>
+    <rect x="72" y="48" width="12" height="24" fill="#22b8cf"/>
+    <rect x="144" y="48" width="12" height="24" fill="#22b8cf"/>
+    <rect x="216" y="48" width="12" height="24" fill="#22b8cf"/>
+    <rect x="288" y="48" width="12" height="24" fill="#22b8cf"/>
+    <rect x="360" y="48" width="12" height="24" fill="#22b8cf"/>
+    <polyline points="27.6,56.64 33,60 27.6,63.36" stroke="#facc15" stroke-width="2.5" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+    <line x1="37.2" y1="64.8" x2="46.8" y2="64.8" stroke="#facc15" stroke-width="2.5" stroke-linecap="round"/>
+    <line x1="181.2" y1="56.64" x2="190.8" y2="56.64" stroke="#facc15" stroke-width="2.2" stroke-linecap="round"/>
+    <line x1="181.2" y1="60" x2="190.8" y2="60" stroke="#facc15" stroke-width="2.2" stroke-linecap="round"/>
+    <line x1="181.2" y1="63.36" x2="190.8" y2="63.36" stroke="#facc15" stroke-width="2.2" stroke-linecap="round"/>
+    <circle cx="330" cy="60" r="5.04" stroke="#facc15" stroke-width="2" fill="none"/>
+    <path d="M330,60 V54.96 A5.04,5.04 0 0 1 335.04,60 Z" fill="#facc15"/>
+    <rect x="0" y="72" width="84" height="24" fill="#22b8cf"/>
+    <rect x="84" y="84" width="12" height="12" fill="#22b8cf"/>
+    <rect x="108" y="84" width="12" height="12" fill="#22b8cf"/>
+    <rect x="132" y="84" width="12" height="12" fill="#22b8cf"/>
+    <rect x="144" y="72" width="84" height="24" fill="#22b8cf"/>
+    <rect x="228" y="84" width="12" height="12" fill="#22b8cf"/>
+    <rect x="252" y="84" width="12" height="12" fill="#22b8cf"/>
+    <rect x="276" y="84" width="12" height="12" fill="#22b8cf"/>
+    <rect x="288" y="72" width="84" height="24" fill="#22b8cf"/>
+    <rect x="0" y="96" width="372" height="24" fill="#22b8cf"/>
+    <rect x="0" y="120" width="168" height="24" fill="#22b8cf"/>
+    <rect x="168" y="120" width="36" height="12" fill="#22b8cf"/>
+    <rect x="204" y="120" width="168" height="24" fill="#22b8cf"/>
+    <rect x="0" y="144" width="372" height="12" fill="#22b8cf"/>
+    <path d="M48,228 H48 A6,6 0 0 0 42,234 V240" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <path d="M54,228 H48 M54,228 H60" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <path d="M60,228 H60 A6,6 0 0 1 66,234 V240" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <path d="M78,228 H72 M78,228 H84 M78,228 V240" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <path d="M90,228 H84 M90,228 H96" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <path d="M96,228 H96 A6,6 0 0 1 102,234 V240" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <path d="M120,228 H120 A6,6 0 0 0 114,234 V240" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <path d="M126,228 H120 M126,228 H132" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <path d="M132,228 H132 A6,6 0 0 1 138,234 V240" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <path d="M156,228 H156 A6,6 0 0 0 150,234 V240" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <path d="M162,228 H156 M162,228 H168" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <path d="M168,228 H168 A6,6 0 0 1 174,234 V240" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <path d="M186,228 H180 M186,228 H192 M186,228 V240" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <path d="M210,228 H204 M210,228 H216 M210,228 V240" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <path d="M228,228 H228 A6,6 0 0 0 222,234 V240" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <path d="M234,228 H228 M234,228 H240" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <path d="M240,228 H240 A6,6 0 0 1 246,234 V240" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <path d="M258,228 H252 M258,228 H264 M258,228 V240" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <path d="M300,228 H300 A6,6 0 0 0 294,234 V240" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <path d="M306,228 H300 M306,228 H312 M306,228 V240" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <path d="M312,228 H312 A6,6 0 0 1 318,234 V240" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <path d="M42,252 V240 M42,252 V264 M42,252 H48" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <path d="M54,252 V240 M54,252 V264 M54,252 H48" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <path d="M78,252 V240 M78,252 V264 M78,252 H84" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <path d="M90,252 H84 M90,252 H96 M90,252 V264" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <path d="M96,252 H96 A6,6 0 0 0 102,246 V240" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <path d="M114,252 V240 M114,252 V264 M114,252 H120" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <path d="M126,252 V240 M126,252 V264 M126,252 H120" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <path d="M150,252 V240 M150,252 V264 M150,252 H156" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <path d="M162,252 V240 M162,252 V264 M162,252 H156" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <path d="M186,252 V240 M186,252 V264 M186,252 H192" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <path d="M198,252 H192 M198,252 H204" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <path d="M210,252 V240 M210,252 V264 M210,252 H204" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <path d="M222,252 V240 M222,252 V264" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <path d="M246,252 V240 M246,252 V264" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <path d="M258,252 V240 M258,252 V264" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <path d="M306,252 V240 M306,252 V264" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <path d="M318,252 V240 M318,252 V264" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <path d="M48,276 H48 A6,6 0 0 1 42,270 V264" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <path d="M78,276 H72 M78,276 H84 M78,276 V264" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <path d="M96,276 H96 A6,6 0 0 1 90,270 V264" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <path d="M102,276 H96 M102,276 H108" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <path d="M120,276 H120 A6,6 0 0 1 114,270 V264" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <path d="M126,276 H120 M126,276 H132" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <path d="M132,276 H132 A6,6 0 0 0 138,270 V264" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <path d="M156,276 H156 A6,6 0 0 1 150,270 V264" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <path d="M162,276 H156 M162,276 H168" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <path d="M168,276 H168 A6,6 0 0 0 174,270 V264" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <path d="M186,276 H180 M186,276 H192 M186,276 V264" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <path d="M210,276 H204 M210,276 H216 M210,276 V264" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <path d="M228,276 H228 A6,6 0 0 1 222,270 V264" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <path d="M234,276 H228 M234,276 H240" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <path d="M240,276 H240 A6,6 0 0 0 246,270 V264" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <path d="M258,276 H252 M258,276 H264 M258,276 V264" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <path d="M270,276 H264 M270,276 H276" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <path d="M276,276 H276 A6,6 0 0 0 282,270 V264" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <path d="M294,276 H288 M294,276 H300" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <path d="M306,276 H300 M306,276 H312 M306,276 V264" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <path d="M312,276 H312 A6,6 0 0 0 318,270 V264" stroke="#67e8f9" stroke-width="3" fill="none" stroke-linecap="square"/>
+    <polygon points="40.2,295.68 48,295.68 43.8,304.32 36,304.32" fill="#22b8cf"/>
+    <polygon points="52.2,295.68 60,295.68 55.8,304.32 48,304.32" fill="#22b8cf"/>
+    <polygon points="64.2,295.68 72,295.68 67.8,304.32 60,304.32" fill="#22b8cf"/>
+    <polygon points="76.2,295.68 84,295.68 79.8,304.32 72,304.32" fill="#22b8cf"/>
+    <polygon points="88.2,295.68 96,295.68 91.8,304.32 84,304.32" fill="#22b8cf"/>
+    <polygon points="100.2,295.68 108,295.68 103.8,304.32 96,304.32" fill="#22b8cf"/>
+    <polygon points="112.2,295.68 120,295.68 115.8,304.32 108,304.32" fill="#22b8cf"/>
+    <polygon points="124.2,295.68 132,295.68 127.8,304.32 120,304.32" fill="#22b8cf"/>
+    <polygon points="136.2,295.68 144,295.68 139.8,304.32 132,304.32" fill="#22b8cf"/>
+    <polygon points="148.2,295.68 156,295.68 151.8,304.32 144,304.32" fill="#22b8cf"/>
+    <polygon points="160.2,295.68 168,295.68 163.8,304.32 156,304.32" fill="#22b8cf"/>
+    <polygon points="172.2,295.68 180,295.68 175.8,304.32 168,304.32" fill="#22b8cf"/>
+    <polygon points="184.2,295.68 192,295.68 187.8,304.32 180,304.32" fill="#22b8cf"/>
+    <polygon points="196.2,295.68 204,295.68 199.8,304.32 192,304.32" fill="#22b8cf"/>
+    <polygon points="208.2,295.68 216,295.68 211.8,304.32 204,304.32" fill="#30414d"/>
+    <polygon points="220.2,295.68 228,295.68 223.8,304.32 216,304.32" fill="#30414d"/>
+    <polygon points="232.2,295.68 240,295.68 235.8,304.32 228,304.32" fill="#30414d"/>
+    <polygon points="244.2,295.68 252,295.68 247.8,304.32 240,304.32" fill="#30414d"/>
+    <polygon points="256.2,295.68 264,295.68 259.8,304.32 252,304.32" fill="#30414d"/>
+    <polygon points="268.2,295.68 276,295.68 271.8,304.32 264,304.32" fill="#30414d"/>
+    <polygon points="280.2,295.68 288,295.68 283.8,304.32 276,304.32" fill="#30414d"/>
+    <polygon points="292.2,295.68 300,295.68 295.8,304.32 288,304.32" fill="#30414d"/>
+    <polygon points="304.2,295.68 312,295.68 307.8,304.32 300,304.32" fill="#30414d"/>
+    <polygon points="316.2,295.68 324,295.68 319.8,304.32 312,304.32" fill="#30414d"/>
+    <text x="12" y="185.28" fill="#a0a8b3" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="19.200000000000003" textLength="60">shell</text>
+    <text x="144" y="185.28" fill="#a0a8b3" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="19.200000000000003" textLength="72">memory</text>
+    <text x="300" y="185.28" fill="#a0a8b3" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="19.200000000000003" textLength="60">meter</text>
+  </g>
+</svg>
