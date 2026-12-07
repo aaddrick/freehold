@@ -30,3 +30,8 @@ freehold sessions [--all]
 ```
 
 Headless exit codes: 0 ok, 1 error or limit, 2 could not start, 130 interrupted.
+
+Set `NO_COLOR` to any non-empty value (see [no-color.org](https://no-color.org))
+and the TUI draws no color: the banner shows plain `freehold`, and color is
+dropped from everything else, including command output. Bold, dim and the
+inverse cursor stay. An empty `NO_COLOR` keeps color.
