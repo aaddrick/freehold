@@ -305,8 +305,11 @@ export function App({ initial, resumed, makeClient, ext = {}, onSwitch }: AppPro
     };
   }, [agent, push, notice, flushGroup]);
 
+  // Clear only the screen. Everything on it is freehold's: the shell output
+  // from before it started went to scrollback at start, and must stay there,
+  // so no \x1b[3J (erase scrollback) here or on a session switch.
   const redraw = useCallback(() => {
-    process.stdout.write("\x1b[2J\x1b[3J\x1b[H");
+    process.stdout.write("\x1b[2J\x1b[H");
     setStaticKey((k) => k + 1);
   }, []);
 
@@ -315,7 +318,7 @@ export function App({ initial, resumed, makeClient, ext = {}, onSwitch }: AppPro
       agent.stop();
       // The old session's jobs would report to nobody.
       const killed = agent.killJobs();
-      process.stdout.write("\x1b[2J\x1b[3J\x1b[H");
+      process.stdout.write("\x1b[2J\x1b[H");
       setAgent(next);
       onSwitch?.(next);
       setJobsRunning(0);
