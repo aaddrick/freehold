@@ -1,5 +1,5 @@
 import React from "react";
-import { Box, Text } from "ink";
+import { Box, Text, useStdout } from "ink";
 import { Markdown } from "./Markdown.js";
 import { lastLines, type Item, type ToolCall } from "./items.js";
 
@@ -34,11 +34,29 @@ export function ToolGroup({ calls, live }: { calls: ToolCall[]; live?: boolean }
   );
 }
 
+/** The name as a pill, `◖ freehold ◗`; plain "freehold" when the terminal has no color (NO_COLOR, TERM=dumb). */
+function Logo() {
+  const { stdout } = useStdout();
+  if (!(stdout as Partial<NodeJS.WriteStream>).hasColors?.()) return <Text>freehold</Text>;
+  return (
+    <Text>
+      <Text color="cyan">◖</Text>
+      <Text color="black" backgroundColor="cyan" bold>
+        {" freehold "}
+      </Text>
+      <Text color="cyan">◗</Text>
+    </Text>
+  );
+}
+
 export function ItemView({ item }: { item: Item }) {
   switch (item.kind) {
     case "banner":
       return (
         <Box borderStyle="round" borderColor="cyan" paddingX={1} flexDirection="column">
+          <Text>
+            <Logo /> · {item.head}
+          </Text>
           <Text>{item.text}</Text>
         </Box>
       );
