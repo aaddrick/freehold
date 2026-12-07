@@ -11,6 +11,8 @@ quickstart lives here, grouped by what you're trying to do.
   black-box tests that prove it, and how to change either.
 - [Keys and commands](keys-and-commands.md): every key binding and slash
   command in the TUI.
+- [Background jobs](background-jobs.md): running commands in the
+  background, checking on and stopping them, and when they end.
 
 ## Reference
 

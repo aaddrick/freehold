@@ -13,19 +13,8 @@ meter**, and let it decide everything else.
 - **Shell.** There is one `bash` tool with `command`, `description` (the title
   shown to you) and an optional `timeout_s` (default 120 s). Each command runs
   in its own process group, so Esc or a timeout kills the whole tree. Jobs the
-  model detaches with `&` or `nohup` don't hold the turn open.
-- **Background jobs.** With `run_in_background: true` the call returns at once
-  with a job id, the log file (`~/.freehold/sessions/<id>/jobs/<n>.log`,
-  stdout and stderr) and the process group id. The model checks on the job with
-  `tail` and stops it with `kill -TERM -PGID`. When a job ends, the model gets
-  a note with its exit code, run time and last lines, along with its next tool
-  result or your next message. A job that ends while the model is idle does not
-  start a turn. `Ctrl-B` moves the running command to the background, and the
-  model gets the same result. The footer shows how many are running. Jobs are
-  killed when freehold exits, on `/new` or `/resume`, and when a headless
-  run's final turn ends (it says so on stderr). In a headless run, a model
-  that stops with jobs still running is reminded once, and can wait for them
-  before its final reply.
+  model detaches with `&` or `nohup` don't hold the turn open. Long commands
+  can run as [background jobs](docs/background-jobs.md).
 - **Memory.** The model's whole context is
   `~/.freehold/sessions/<id>/transcript.json`, and the system prompt tells the
   model where it is. The model can prune or summarize it with the shell, and
@@ -76,6 +65,8 @@ The rest of the manual lives in [docs/](docs/index.md):
   black-box tests that prove it.
 - [Keys and commands](docs/keys-and-commands.md): every key binding and slash
   command in the TUI.
+- [Background jobs](docs/background-jobs.md): running commands in the
+  background, checking on and stopping them, and when they end.
 - [Config](docs/config.md): `~/.freehold/config.json` settings and AGENTS.md
   loading.
 - [Other model providers](docs/providers.md): OpenAI, Ollama, LM Studio and
