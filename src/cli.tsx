@@ -255,6 +255,19 @@ async function startExtensions(
   return ext;
 }
 
+/**
+ * Start the TUI at the top of a clear screen without erasing anything. From
+ * the cursor's row r, rows-1 newlines scroll exactly the r-1 lines above it
+ * into scrollback, then the cursor goes home and the rest of the screen is
+ * erased. Unlike \x1b[2J, which many terminals erase in place, this keeps the
+ * shell output in scrollback on every terminal.
+ */
+function clearScreenKeepScrollback(): void {
+  if (!process.stdout.isTTY || process.env.TERM === "dumb") return;
+  const rows = process.stdout.rows || 24;
+  process.stdout.write("\n".repeat(Math.max(0, rows - 1)) + "\x1b[H\x1b[J");
+}
+
 async function run(agent: Agent, ext: Extensions, o: { headless: boolean; task?: string; json: boolean; resumed: boolean; quiet: boolean }): Promise<number> {
   const headless = o.headless;
   const resumed = o.resumed;
@@ -274,6 +287,7 @@ async function run(agent: Agent, ext: Extensions, o: { headless: boolean; task?:
     process.stderr.write("interactive mode needs a terminal; use -p for headless runs\n");
     return 2;
   }
+  clearScreenKeepScrollback();
   // Ink turns on raw mode in an effect after its first draw. Until then the
   // terminal turns Ctrl-C into SIGINT, which would quit on a single press.
   // Raw mode from here on means an early Ctrl-C waits in stdin as a keypress.

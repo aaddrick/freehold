@@ -59,6 +59,9 @@ Options (also in `freehold --help`; with `-p` they can go before or after the ta
 --version               print the version
 ```
 
+The TUI starts at the top of a clear screen. What was on the screen before
+moves into the terminal's scrollback, so you can still scroll up to it.
+
 Sessions and settings live in `~/.freehold`, or `$FREEHOLD_HOME` when it's set.
 
 Headless exit codes: 0 ok, 1 error or limit, 2 could not start, 3 a sub-agent
