@@ -1,13 +1,17 @@
 // A tiny stand-in for the Messages API (streaming), for process-level tests.
 // `reply(request)` decides the content blocks (it may hold a request by returning
-// a promise); every request is recorded.
+// a promise); every request is recorded, and its HTTP headers in `headers`.
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 
-export type Block = { type: "text"; text: string } | { type: "tool_use"; id: string; name: string; input: unknown };
+export type Block =
+  | { type: "text"; text: string }
+  | { type: "tool_use"; id: string; name: string; input: unknown }
+  | { type: "thinking"; thinking: string };
 
-export async function fakeApi(reply: (req: any) => Block[] | Promise<Block[]>, opts: { delayMs?: number } = {}): Promise<{ url: string; requests: any[]; close: () => Promise<void> }> {
+export async function fakeApi(reply: (req: any) => Block[] | Promise<Block[]>, opts: { delayMs?: number } = {}): Promise<{ url: string; requests: any[]; headers: http.IncomingHttpHeaders[]; close: () => Promise<void> }> {
   const requests: any[] = [];
+  const headers: http.IncomingHttpHeaders[] = [];
   let n = 0;
   const server = http.createServer((req, res) => {
     let body = "";
@@ -19,6 +23,7 @@ export async function fakeApi(reply: (req: any) => Block[] | Promise<Block[]>, o
       }
       const params = JSON.parse(body);
       requests.push(params);
+      headers.push(req.headers);
       const blocks = await reply(params);
       if (opts.delayMs) setTimeout(() => respond(params, blocks), opts.delayMs);
       else respond(params, blocks);
@@ -37,6 +42,10 @@ export async function fakeApi(reply: (req: any) => Block[] | Promise<Block[]>, o
         if (b.type === "text") {
           send("content_block_start", { index, content_block: { type: "text", text: "" } });
           send("content_block_delta", { index, delta: { type: "text_delta", text: b.text } });
+        } else if (b.type === "thinking") {
+          send("content_block_start", { index, content_block: { type: "thinking", thinking: "", signature: "" } });
+          send("content_block_delta", { index, delta: { type: "thinking_delta", thinking: b.thinking } });
+          send("content_block_delta", { index, delta: { type: "signature_delta", signature: "sig" } });
         } else {
           send("content_block_start", { index, content_block: { type: "tool_use", id: b.id, name: b.name, input: {} } });
           send("content_block_delta", { index, delta: { type: "input_json_delta", partial_json: JSON.stringify(b.input) } });
@@ -51,5 +60,5 @@ export async function fakeApi(reply: (req: any) => Block[] | Promise<Block[]>, o
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const { port } = server.address() as AddressInfo;
-  return { url: `http://127.0.0.1:${port}`, requests, close: () => new Promise((r) => { server.close(() => r()); server.closeAllConnections(); }) };
+  return { url: `http://127.0.0.1:${port}`, requests, headers, close: () => new Promise((r) => { server.close(() => r()); server.closeAllConnections(); }) };
 }

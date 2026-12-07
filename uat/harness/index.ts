@@ -11,6 +11,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 export { fakeApi, type Block } from "./fake-api.js";
+export { fakeOpenAI } from "./fake-openai.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "../..");
@@ -65,6 +66,21 @@ export class World {
       ]),
     );
     fs.writeFileSync(path.join(this.freeholdHome, "config.json"), JSON.stringify({ mcp_servers }));
+  }
+
+  /** Merge settings into the user's config.json (top-level keys replace what's there). */
+  configure(settings: Record<string, unknown>): void {
+    const file = path.join(this.freeholdHome, "config.json");
+    const current = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
+    fs.writeFileSync(file, JSON.stringify({ ...current, ...settings }));
+  }
+
+  /** Write a file, creating its folders; a relative path is inside the project folder. */
+  write(file: string, content: string): string {
+    const full = path.resolve(this.cwd, file);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, content);
+    return full;
   }
 
   /** Run the CLI to completion without a terminal (headless use). */
