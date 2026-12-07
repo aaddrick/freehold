@@ -14,8 +14,8 @@ freehold -m ollama/qwen3-coder
 freehold -p -m openai/gpt-5.1 "summarize this repo"
 ```
 
-Model ids without a known `PROVIDER/` prefix go to the Anthropic API as before.
-A prefix that isn't a configured provider is an error.
+Model ids without a `/` go to the Anthropic API. A prefix that isn't a
+built-in or configured provider is an error that lists the known ones.
 
 Three providers are built in:
 
@@ -53,6 +53,7 @@ Fields you set replace the built-in ones; the rest are kept.
   those calls count as $0 toward `max_cost_usd`.
 - `reasoning_effort`: send `reasoning_effort` (`low`, `medium`, or `high` for
   `high` and above). Off by default because models without reasoning reject it.
+  The meter shows the effort actually sent, or `effort n/a` when it's off.
 
 ## What differs from Anthropic models
 

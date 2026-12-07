@@ -6,8 +6,10 @@ An agent definition is a markdown file, `NAME.md`, in an `agents/` folder.
 The folders are searched like [skills](skills.md): `~/.claude/agents`, `~/.freehold/agents`,
 then `.claude/agents` and `.freehold/agents` from the repo root down. Claude
 Code agent files work. The body is added to the system prompt. Front matter
-can set `name`, `description`, `model` (an id, `opus`/`sonnet`/`haiku`, or
-`inherit`), `effort`, `max_turns`, `max_cost_usd`, `mcp` and `hooks`:
+can set `name`, `description`, `model` (an id, `NAME/model` for [other
+providers](providers.md), `opus`/`sonnet`/`haiku`/`fable` for the newest
+priced model of that family, or `inherit`), `effort`, `max_turns`,
+`max_cost_usd`, `mcp` and `hooks`:
 
 ```
 ---
@@ -60,7 +62,8 @@ first message lists the agent definitions. Commands a session runs get
   own groups. A killed agent keeps the spend of every step it finished; only the
   step in flight goes unrecorded. `FREEHOLD_BUDGET_USD` just tells it what was
   left when it started;
-- refuses to start past `max_agent_depth` (default 2; 0 turns sub-agents off);
+- refuses to start past `max_agent_depth` (default 2; 0 turns sub-agents off),
+  exiting with code 3, as it does when a budget is used up;
 - is left out of `-c`, `/resume` and `freehold sessions`
   (`freehold sessions --subagents` shows them). Deleting a session in
   `/resume` deletes its sub-agents too.
