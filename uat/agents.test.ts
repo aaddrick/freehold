@@ -538,3 +538,256 @@ test("subagent-parent-gone: a sub-agent stops itself when its parent process is 
     await api.close();
   }
 });
+
+// ---- more subagent-budgets / subagent-process-groups -------------------------
+
+const MODEL = "claude-opus-5-5";
+const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** Polls until `ok()`; fails after `ms`. */
+async function until(what: string, ok: () => boolean, ms = 40_000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!ok()) {
+    assert.ok(Date.now() < end, `timed out waiting for ${what}`);
+    await pause(100);
+  }
+}
+const bashTimeout = (id: string, command: string, timeout_s: number): Block[] => [
+  { type: "tool_use", id, name: "bash", input: { command, description: "run the command", timeout_s } },
+];
+/** How many tool results a request carries: the steps its agent has finished. */
+const stepsDone = (req: any) => req.messages.filter((m: any) => blocks(m).some((b) => b.type === "tool_result")).length;
+const requestsFor = (api: { requests: any[] }, marker: string) => api.requests.filter((q) => firstMessage(q).includes(marker));
+
+/**
+ * What one model call costs. Every fake call has the same usage and every
+ * agent here runs the same model, so each call costs exactly this.
+ */
+async function oneCallCost(): Promise<number> {
+  const api = await fakeApi(() => text("ok"));
+  try {
+    const r = await new World().run(["-p", "--json", "-m", MODEL, "calibrate"], { env: { ANTHROPIC_BASE_URL: api.url } });
+    assert.equal(r.code, 0, r.stderr);
+    const result = r.stdout.split("\n").filter(Boolean).map((l) => JSON.parse(l)).find((e) => e.type === "result");
+    const c = result?.meter?.costUsd;
+    assert.ok(typeof c === "number" && c > 0, r.stdout);
+    return c;
+  } finally {
+    await api.close();
+  }
+}
+const usd = (n: number) => n.toFixed(8);
+
+test("subagent-budgets: a killed sub-agent keeps the spend of the steps it finished, not the one in flight", { timeout: 90_000 }, async () => {
+  const c = await oneCallCost();
+  const tag = uniqueTag("uat-killed");
+  const w = new World();
+  w.configure({ model: MODEL });
+  let release: () => void = () => {};
+  const held = new Promise<void>((r) => (release = r));
+  const api = await fakeApi(async (req) => {
+    if (firstMessage(req).includes(tag)) {
+      const n = stepsDone(req);
+      if (n < 2) return bash(`c${n}`, `echo step ${n}`);
+      await held; // the third call hangs until the sub-agent is killed
+      return text("never seen");
+    }
+    return afterTool(req) ? text("parent done") : bash("p1", freeholdCmd(`child task ${tag}`));
+  });
+  const parent = startRun(w, ["-p", "the parent task"], { ANTHROPIC_BASE_URL: api.url });
+  try {
+    await until("the sub-agent's third model call", () => requestsFor(api, tag).length >= 3);
+    for (const pid of await waitPids(tag, (n) => n >= 1, "the sub-agent is running")) process.kill(pid, "SIGKILL");
+    const r = await parent.done;
+    assert.equal(r.code, 0, r.stderr);
+    // The meter that comes with the killed command's result.
+    const m = meters(r.stderr)[0];
+    assert.ok(m, r.stderr);
+    const tol = 0.00015; // the meter shows 4 decimals
+    assert.ok(Math.abs(m.sub - 2 * c) < tol, `sub-agent cost ${m.sub} ≈ its two finished steps, 2 × ${c}`);
+    assert.ok(Math.abs(m.cost - 3 * c) < tol, `session cost ${m.cost} ≈ own ${c} + 2 × ${c}`);
+  } finally {
+    release();
+    try {
+      process.kill(parent.pid, "SIGKILL");
+    } catch {
+      // already gone
+    }
+    await waitGone(tag);
+    await api.close();
+  }
+});
+
+test("subagent-budgets: a sub-agent's own --max-cost covers it and its sub-agents", { timeout: 90_000 }, async () => {
+  const c = await oneCallCost();
+  const w = new World();
+  w.configure({ model: MODEL });
+  const childErr = path.join(w.cwd, "child.err");
+  const childExit = path.join(w.cwd, "child.exit");
+  const api = await fakeApi((req) => {
+    const first = firstMessage(req);
+    // The grandchild: one command, then an answer (two calls).
+    if (first.includes("bottom-task")) return afterTool(req) ? text("grandchild done") : bash("g1", "echo working");
+    // The child: starts the grandchild, then would answer.
+    if (first.includes("middle-task")) return afterTool(req) ? text("child done") : bash("c1", freeholdCmd("bottom-task"));
+    return afterTool(req)
+      ? text("parent done")
+      : bash("p1", `${freeholdCmd("middle-task")} --max-cost ${usd(2.5 * c)} 2>${sh(childErr)}; echo $? >${sh(childExit)}`);
+  });
+  try {
+    const r = await w.run(["-p", "the parent task"], { env: { ANTHROPIC_BASE_URL: api.url }, timeoutMs: 80_000 });
+    assert.equal(r.code, 0, r.stderr);
+    // Child 1 call + grandchild 2 calls = 3 × c, past the child's 2.5 × c: its second call never happens.
+    assert.equal(requestsFor(api, "bottom-task").length, 2, "the grandchild ran within the child's budget");
+    assert.equal(requestsFor(api, "middle-task").length, 1, "the child stopped after its first call");
+    assert.match(read(childErr), /stopped: max_cost_usd \(\$[\d.]+\) reached/, read(childErr));
+    assert.equal(read(childExit).trim(), "1");
+  } finally {
+    await api.close();
+  }
+});
+
+test("subagent-budgets: a sub-agent gets the smaller of its own limit and what is left above it, checked live", { timeout: 120_000 }, async () => {
+  const c = await oneCallCost();
+  /** A parent with `parentMax` runs a child with `childMax` that would run four commands and then answer. */
+  async function runCase(parentMax: number, childMax: number) {
+    const w = new World();
+    w.configure({ model: MODEL });
+    const childErr = path.join(w.cwd, "child.err");
+    const api = await fakeApi((req) => {
+      if (firstMessage(req).includes("child-task")) return stepsDone(req) < 4 ? bash(`c${stepsDone(req)}`, "echo working") : text("child done");
+      return afterTool(req) ? text("parent done") : bash("p1", `${freeholdCmd("child-task")} --max-cost ${usd(childMax)} 2>${sh(childErr)}`);
+    });
+    try {
+      const r = await w.run(["-p", "the parent task", "--max-cost", usd(parentMax)], { env: { ANTHROPIC_BASE_URL: api.url }, timeoutMs: 50_000 });
+      return { r, childCalls: requestsFor(api, "child-task").length, childErr: read(childErr), parentCalls: api.requests.length - requestsFor(api, "child-task").length };
+    } finally {
+      await api.close();
+    }
+  }
+
+  // Its own limit is the smaller: 1.5 × c allows two calls; the 3.5 × c left above would allow four.
+  const own = await runCase(4.5 * c, 1.5 * c);
+  assert.equal(own.childCalls, 2, own.r.stderr);
+  assert.match(own.childErr, /stopped: max_cost_usd \(\$[\d.]+\) reached/, own.childErr);
+  assert.equal(own.r.code, 0, own.r.stderr);
+  assert.equal(own.parentCalls, 2, "the parent still had budget left to answer");
+
+  // What is left above is the smaller: the parent's 2.5 × c covers its own call and two of the
+  // child's, though the child's own 3.5 × c would allow three. The child started with 1.5 × c left
+  // and was stopped mid-run, so the check is against live spend.
+  const above = await runCase(2.5 * c, 3.5 * c);
+  assert.equal(above.childCalls, 2, above.r.stderr);
+  assert.match(above.childErr, /stopped: the parent session's max_cost_usd \(\$[\d.]+\) is used up/, above.childErr);
+  assert.equal(above.parentCalls, 1, "the parent's tree used up its budget, so it made no further call");
+  assert.match(above.r.stderr, /stopped: max_cost_usd \(\$[\d.]+\) reached/);
+});
+
+test("subagent-budgets: parallel sub-agents share one budget, going over by at most one step each", { timeout: 120_000 }, async () => {
+  const c = await oneCallCost();
+  const w = new World();
+  w.configure({ model: MODEL });
+  const budget = 6.5 * c;
+  const api = await fakeApi(async (req) => {
+    const first = firstMessage(req);
+    if (first.includes("child-task")) {
+      await pause(300); // keep both children's calls in flight together
+      return bash(`c${stepsDone(req)}`, "echo working"); // they'd go on forever
+    }
+    return afterTool(req)
+      ? text("parent done")
+      : bash("p1", `${freeholdCmd("child-task-A")} & ${freeholdCmd("child-task-B")} & wait`);
+  });
+  try {
+    const r = await w.run(["-p", "the parent task", "--max-cost", usd(budget)], { env: { ANTHROPIC_BASE_URL: api.url }, timeoutMs: 110_000 });
+    assert.equal(r.code, 1, r.stderr);
+    assert.match(r.stderr, /stopped: max_cost_usd \(\$[\d.]+\) reached/);
+    const a = requestsFor(api, "child-task-A").length;
+    const b = requestsFor(api, "child-task-B").length;
+    assert.ok(a >= 1 && b >= 1, `both children ran: A ${a}, B ${b}`);
+    const total = api.requests.length;
+    // The budget was reached (7 calls) and overshot by at most one call per running child.
+    assert.ok(total * c >= budget, `${total} calls reach the budget of ${budget / c} calls`);
+    assert.ok(total * c <= budget + 2 * c, `${total} calls stay within the budget plus one step per child (A ${a}, B ${b})`);
+  } finally {
+    await api.close();
+  }
+});
+
+/**
+ * A three-level tree for killing the middle: the parent (headless, or a TUI)
+ * starts a child, which starts a grandchild whose model call hangs.
+ * The grandchild's stderr goes to `gcErr`.
+ */
+function treeModel(childTag: string, gcTag: string, gcErr: string, parentCall: () => Block[]) {
+  let release: () => void = () => {};
+  const held = new Promise<void>((r) => (release = r));
+  const handler = async (req: any): Promise<Block[]> => {
+    const first = firstMessage(req);
+    if (first.includes(gcTag)) {
+      await held;
+      return text("grandchild done");
+    }
+    if (first.includes(childTag)) return afterTool(req) ? text("child done") : bash("c1", `${freeholdCmd(`grandchild task ${gcTag}`)} 2>${sh(gcErr)}`);
+    return afterTool(req) ? text("parent done") : parentCall();
+  };
+  return { handler, release: () => release() };
+}
+
+test("subagent-process-groups: a command timeout kills the sub-agent, not its own sub-agent, which then stops itself", { timeout: 90_000 }, async () => {
+  const childTag = uniqueTag("uat-pg-child");
+  const gcTag = uniqueTag("uat-pg-grandchild");
+  const w = new World();
+  const gcErr = path.join(w.cwd, "grandchild.err");
+  const TIMEOUT_S = 12;
+  const tree = treeModel(childTag, gcTag, gcErr, () => bashTimeout("p1", freeholdCmd(`child task ${childTag}`), TIMEOUT_S));
+  let grandchildRunningAtTimeout = false;
+  const api = await fakeApi(async (req) => {
+    if (!firstMessage(req).includes(childTag) && !firstMessage(req).includes(gcTag) && afterTool(req)) {
+      grandchildRunningAtTimeout = requestsFor(api, gcTag).length > 0;
+    }
+    return tree.handler(req);
+  });
+  const parent = startRun(w, ["-p", "the parent task"], { ANTHROPIC_BASE_URL: api.url });
+  try {
+    const r = await parent.done;
+    assert.equal(r.code, 0, r.stderr);
+    const result = toolResult(api.requests.at(-1));
+    assert.match(result, new RegExp(`killed after ${TIMEOUT_S}s timeout`), result);
+    assert.ok(grandchildRunningAtTimeout, "the grandchild was in its model call when the timeout fired");
+    await waitPids(childTag, (n) => n === 0, "the timed-out sub-agent is gone");
+    await waitGone(gcTag); // the grandchild exits on its own within a few seconds
+    assert.match(read(gcErr), /parent process is gone; stopping/, `the grandchild stopped itself instead of being killed:\n${read(gcErr)}`);
+  } finally {
+    tree.release();
+    await waitGone(childTag);
+    await waitGone(gcTag);
+    await api.close();
+  }
+});
+
+test("subagent-process-groups: Esc kills the sub-agent, not its own sub-agent, which then stops itself", { skip: noPty, timeout: 120_000 }, async () => {
+  const childTag = uniqueTag("uat-pg-child");
+  const gcTag = uniqueTag("uat-pg-grandchild");
+  const w = new World();
+  const gcErr = path.join(w.cwd, "grandchild.err");
+  const tree = treeModel(childTag, gcTag, gcErr, () => bash("p1", freeholdCmd(`child task ${childTag}`)));
+  const api = await fakeApi(tree.handler);
+  const t = w.term([], { env: { ANTHROPIC_BASE_URL: api.url } });
+  try {
+    await t.waitFor("the prompt", () => t.frame().includes(PROMPT));
+    await t.submit("start the child");
+    await until("the grandchild's model call", () => requestsFor(api, gcTag).length > 0, 60_000);
+    await waitPids(childTag, (n) => n >= 1, "the sub-agent is running");
+    t.send("\x1b");
+    await waitPids(childTag, (n) => n === 0, "the sub-agent is gone after Esc");
+    await waitGone(gcTag); // the grandchild exits on its own within a few seconds
+    assert.match(read(gcErr), /parent process is gone; stopping/, `the grandchild stopped itself instead of being killed:\n${read(gcErr)}`);
+    assert.equal(await t.quit(), 0);
+  } finally {
+    tree.release();
+    await t.kill();
+    await waitGone(childTag);
+    await waitGone(gcTag);
+    await api.close();
+  }
+});
