@@ -1,6 +1,6 @@
 {
   "name": "@aaddrick/freehold",
-  "version": "0.1.0",
+  "version": "0.0.0-development",
   "description": "A FreeHand-style terminal coding agent TUI built on Ink",
   "keywords": [
     "ai",

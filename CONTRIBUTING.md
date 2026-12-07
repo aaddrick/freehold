@@ -62,3 +62,9 @@ commit to one change, and put `Fixes #N` in the body when it closes an issue.
 Coding agents follow [AGENTS.md](AGENTS.md) too. Among other things, it asks
 them to comment on the issue once it's closed with the model, reasoning
 effort, context size and cost of the session that worked it.
+
+## Releases
+
+Releases go out on their own once a day when `main` has changed, and the
+labels on the issues they close (`bug`, `enhancement`, `breaking`) pick the
+version. See [docs/releasing.md](docs/releasing.md).
