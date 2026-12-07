@@ -7,6 +7,7 @@ import { Agent, formatDuration, meterText, sdkClient, type AgentEvent, type Exte
 import { Hooks } from "./hooks.js";
 import { McpManager } from "./mcp.js";
 import { StartupProgress } from "./ui/startup.js";
+import { colorless, noColor } from "./ui/color.js";
 import { EFFORTS, loadConfig, type Config, type Effort } from "./config.js";
 import { createSession, gitRoot, listSessions, loadMeta, type SessionMeta } from "./session.js";
 import { agentExtensionSummary, agentOverrides, discoverAgents, missingServersText, planExtensions, resolveAgent, type AgentDefinition, type ExtensionPlan } from "./agents.js";
@@ -221,7 +222,7 @@ async function startExtensions(
     void ext.mcp.connect({ cwd, timeoutMs }).catch(() => {});
     return ext;
   }
-  const progress = new StartupProgress(servers, timeoutMs, process.stderr, o.quiet);
+  const progress = new StartupProgress(servers, timeoutMs, noColor() ? colorless(process.stderr) : process.stderr, o.quiet);
   // Ctrl-C while waiting: restore the cursor and leave (the TUI isn't up yet).
   const onSig = () => {
     progress.finish();
@@ -261,7 +262,12 @@ async function run(agent: Agent, ext: Extensions, o: { headless: boolean; task?:
   // terminal turns Ctrl-C into SIGINT, which would quit on a single press.
   // Raw mode from here on means an early Ctrl-C waits in stdin as a keypress.
   process.stdin.setRawMode?.(true);
-  const app = render(<App initial={agent} resumed={resumed} makeClient={() => sdkClient(agent.config.providers)} ext={ext} />, { exitOnCtrlC: false });
+  const app = render(<App initial={agent} resumed={resumed} makeClient={() => sdkClient(agent.config.providers)} ext={ext} />, {
+    exitOnCtrlC: false,
+    // NO_COLOR: drop color from everything Ink draws (see ui/color.ts).
+    stdout: noColor() ? colorless(process.stdout) : process.stdout,
+    stderr: noColor() ? colorless(process.stderr) : process.stderr,
+  });
   await app.waitUntilExit();
   process.stdout.write(`\nsession ${agent.meta.id} · resume with: freehold --resume ${agent.meta.id}\n`);
   return 0;

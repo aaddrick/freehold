@@ -51,3 +51,8 @@ Sessions and settings live in `~/.freehold`, or `$FREEHOLD_HOME` when it's set.
 
 Headless exit codes: 0 ok, 1 error or limit, 2 could not start, 3 a sub-agent
 refused to start (depth limit or budget used up), 130 interrupted.
+
+Set `NO_COLOR` to any non-empty value (see [no-color.org](https://no-color.org))
+and the TUI draws no color: the banner shows plain `freehold`, and color is
+dropped from everything else, including command output. Bold, dim and the
+inverse cursor stay. An empty `NO_COLOR` keeps color.
