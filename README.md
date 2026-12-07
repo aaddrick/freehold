@@ -3,7 +3,9 @@
 A terminal coding agent in the style of Microsoft Research's
 [FreeHand](https://microsoft.github.io/FreeHand/). It is built on
 [Ink](https://github.com/vadimdemedes/ink), the React-for-the-terminal library
-Claude Code's UI uses, and it talks to Claude through the Anthropic TypeScript SDK.
+Claude Code's UI uses. It talks to Claude through the Anthropic TypeScript SDK,
+and to OpenAI, Ollama, LM Studio and other OpenAI-compatible servers through
+their Chat Completions API.
 
 It follows FreeHand's idea: give the model **a shell, its own memory, and a
 meter**, and let it decide everything else.
@@ -32,7 +34,10 @@ meter**, and let it decide everything else.
   pairing, rejects invalid JSON (and tells the model so), and shows
   "✎ The model edited its context".
 - **Meter.** After every step the model sees
-  `<meter>turn … · model … · effort … · context … · session … in (…% cached) / … out · cost $… · elapsed …</meter>`.
+  `<meter>turn … · model … · effort … · context … tokens · session … in (…% cached) / … out · cost $… · elapsed …</meter>`.
+  `effort` is the reasoning effort the model is actually sent (`n/a` when its
+  provider gets none), and the cost reads `cost unknown` for a model without a
+  price.
 
 ## Run
 
@@ -49,17 +54,25 @@ freehold                      new session here
 freehold -c / --resume ID     continue
 freehold -p "task" [--json]   headless (activity on stderr, reply on stdout; JSONL with --json)
 git diff | freehold -p -      task from stdin
+freehold -a NAME              run as an agent definition
 freehold sessions [--all]
+freehold agents
 ```
+
+`freehold --help` lists every option.
 
 The rest of the manual lives in [docs/](docs/index.md):
 
 - [Running freehold](docs/running.md): tests, CI, the build, the command-line
-  forms and headless exit codes.
+  forms and options, and headless exit codes.
+- [Intents and acceptance tests](docs/uat.md): what freehold promises and the
+  black-box tests that prove it.
 - [Keys and commands](docs/keys-and-commands.md): every key binding and slash
   command in the TUI.
 - [Config](docs/config.md): `~/.freehold/config.json` settings and AGENTS.md
   loading.
+- [Other model providers](docs/providers.md): OpenAI, Ollama, LM Studio and
+  other OpenAI-compatible servers, selected with `NAME/model`.
 - [MCP servers](docs/mcp-servers.md): configuring servers, startup, and tool
   naming.
 - [Skills](docs/skills.md): the `SKILL.md` format and where skills are found.
@@ -69,4 +82,5 @@ The rest of the manual lives in [docs/](docs/index.md):
 - [Notes](docs/notes.md): thinking after self-edits, refusal fallback, and
   what is not implemented from FreeHand.
 
-Contributing? See [CONTRIBUTING.md](CONTRIBUTING.md).
+Contributing? See [CONTRIBUTING.md](CONTRIBUTING.md). Coding agents also read
+[AGENTS.md](AGENTS.md).
