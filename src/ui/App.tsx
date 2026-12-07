@@ -103,9 +103,11 @@ export interface AppProps {
   makeClient: () => ModelClient;
   /** MCP servers and hooks, shared by every session this process opens. */
   ext?: Extensions;
+  /** Called when /new or /resume makes another session the current one. */
+  onSwitch?: (agent: Agent) => void;
 }
 
-export function App({ initial, resumed, makeClient, ext = {} }: AppProps) {
+export function App({ initial, resumed, makeClient, ext = {}, onSwitch }: AppProps) {
   const { exit, suspendTerminal } = useApp();
   const { columns } = useWindowSize();
   const [agent, setAgent] = useState(initial);
@@ -315,6 +317,7 @@ export function App({ initial, resumed, makeClient, ext = {} }: AppProps) {
       const killed = agent.killJobs();
       process.stdout.write("\x1b[2J\x1b[3J\x1b[H");
       setAgent(next);
+      onSwitch?.(next);
       setJobsRunning(0);
       const note: Item[] = killed.length ? [{ kind: "notice", level: "warn", text: `killed ${killed.length} background job${killed.length === 1 ? "" : "s"} of the previous session` }] : [];
       setItems([banner(next.meta, next.config, isResume), ...note, ...(isResume ? transcriptToItems(next.messages) : [])]);
@@ -324,7 +327,7 @@ export function App({ initial, resumed, makeClient, ext = {} }: AppProps) {
       groupRef.current = [];
       setGroup([]);
     },
-    [agent],
+    [agent, onSwitch],
   );
 
   const openInEditor = useCallback(

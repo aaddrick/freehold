@@ -292,14 +292,16 @@ async function run(agent: Agent, ext: Extensions, o: { headless: boolean; task?:
   // terminal turns Ctrl-C into SIGINT, which would quit on a single press.
   // Raw mode from here on means an early Ctrl-C waits in stdin as a keypress.
   process.stdin.setRawMode?.(true);
-  const app = render(<App initial={agent} resumed={resumed} makeClient={() => sdkClient(agent.config.providers)} ext={ext} />, {
+  // /new and /resume switch sessions; the resume hint names the one open at quit.
+  let current = agent;
+  const app = render(<App initial={agent} resumed={resumed} makeClient={() => sdkClient(agent.config.providers)} ext={ext} onSwitch={(a) => (current = a)} />, {
     exitOnCtrlC: false,
     // NO_COLOR: drop color from everything Ink draws (see ui/color.ts).
     stdout: noColor() ? colorless(process.stdout) : process.stdout,
     stderr: noColor() ? colorless(process.stderr) : process.stderr,
   });
   await app.waitUntilExit();
-  process.stdout.write(`\nsession ${agent.meta.id} · resume with: freehold --resume ${agent.meta.id}\n`);
+  process.stdout.write(`\nsession ${current.meta.id} · resume with: freehold --resume ${current.meta.id}\n`);
   return 0;
 }
 
