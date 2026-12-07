@@ -14,6 +14,7 @@ import { agentExtensionSummary, agentOverrides, discoverAgents, missingServersTe
 import { alive, childCost, exhausted, lineageFromEnv } from "./subagent.js";
 import { App } from "./ui/App.js";
 import { killAllJobs } from "./jobs.js";
+import { VERSION } from "./version.js";
 
 const USAGE = `freehold — a FreeHand-style terminal coding agent
 
@@ -39,6 +40,7 @@ Options
   --max-turns N               stop after N model calls (headless default 1000)
   --max-cost USD              stop when the session costs this much
   -h, --help
+  --version                   print the version
 
 Credentials: ant auth login (or set ANTHROPIC_API_KEY); OPENAI_API_KEY for openai/ models. Data lives in ~/.freehold (FREEHOLD_HOME).`;
 
@@ -70,6 +72,7 @@ async function main(): Promise<number> {
         quiet: { type: "boolean", short: "q" },
         subagents: { type: "boolean" },
         help: { type: "boolean", short: "h" },
+        version: { type: "boolean" },
       },
     });
   } catch (err) {
@@ -79,6 +82,10 @@ async function main(): Promise<number> {
   const v = args.values;
   if (v.help) {
     process.stdout.write(USAGE + "\n");
+    return 0;
+  }
+  if (v.version) {
+    process.stdout.write(VERSION + "\n");
     return 0;
   }
   const cwd = fs.realpathSync(v.cwd ?? process.cwd());
