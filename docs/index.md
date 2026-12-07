@@ -6,7 +6,7 @@ quickstart lives here, grouped by what you're trying to do.
 ## Start here
 
 - [Running freehold](running.md): install, run, the test suites and CI, the
-  command-line forms, and headless exit codes.
+  command-line forms and options, and headless exit codes.
 - [Intents and acceptance tests](uat.md): what freehold promises, the
   black-box tests that prove it, and how to change either.
 - [Keys and commands](keys-and-commands.md): every key binding and slash
@@ -27,5 +27,7 @@ quickstart lives here, grouped by what you're trying to do.
 
 ## Background
 
+- [Contributing](../CONTRIBUTING.md): issues, development, commits, and
+  [instructions for coding agents](../AGENTS.md).
 - [Notes](notes.md): thinking blocks after self-edits, refusal fallback, and
   what is not implemented from FreeHand.
