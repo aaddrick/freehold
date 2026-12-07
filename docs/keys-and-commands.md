@@ -3,8 +3,10 @@
 The keys and slash commands available in the interactive TUI.
 
 `Enter` sends. While the model is working, your message is delivered after its
-next tool result. `Alt+Enter`/`Ctrl-J` adds a newline. `↑/↓` moves through
-history; `↑` on an empty input while working takes back a queued message.
+next tool result. `Alt+Enter`/`Ctrl-J` adds a newline. Pasted text goes in
+with its line breaks and waits for `Enter` (in terminals with bracketed paste,
+which most have). `↑/↓` moves through history; `↑` on an empty input while
+working takes back a queued message.
 `Ctrl-R` searches history. `Esc`/`Ctrl-C` stops the turn and keeps the partial
 text; `Ctrl-C` on an idle prompt clears the input, and `Ctrl-C` twice within
 1.5 s quits. `Esc Esc` clears the input. `Ctrl-O` toggles the full output of the
