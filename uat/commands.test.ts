@@ -185,8 +185,9 @@ for (const cmd of ["/status", "/usage"]) {
       await ready(t);
       const id = bannerId(t);
       await ask(t, api, "hello", "ok");
-      await command(t, cmd, (s) => /cost\s+\S/.test(s) && /tokens\s+\S/.test(s), "the status");
-      const out = t.text(t.raw.lastIndexOf(cmd));
+      const mark = t.raw.length;
+      await command(t, cmd, (s) => /cost\s+\$\d/.test(s) && /tokens\s+\S+ in/.test(s) && s.includes(id), "the status");
+      const out = t.text(mark);
       assert.match(out, new RegExp(`session\\s+${id}`));
       assert.match(out, /model\s+claude-opus-5-5 · effort high/);
       assert.match(out, /tokens\s+\S+ in .* \S+ out/);
