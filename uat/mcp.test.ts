@@ -1,13 +1,15 @@
 // MCP servers' tools as the model sees them: names, schemas, startup in
 // headless runs, per-server settings, and the tool list staying fixed.
 // Servers are real processes: harness/mcp-server.ts (tools add and fail) and
-// harness/mcp-raw-server.ts (serves whatever tools a test gives it).
+// harness/mcp-raw-server.ts (serves whatever tools a test gives it); servers
+// reached over HTTP run in the test process (harness/mcp-http-server.ts).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { World, fakeApi, noPty, pidsWith, sleep, uniqueTag, waitGone, type Block } from "./harness/index.js";
+import { mcpHttpServer } from "./harness/mcp-http-server.js";
 
 const PROMPT = "Ask for a change"; // the input placeholder
 
@@ -98,6 +100,43 @@ test("mcp-tools: a headless run waits for every server before the first model ca
   } finally {
     await api.close();
     await waitGone(tag);
+  }
+});
+
+test("mcp-tools: a server that never answers is reported as failed after about 20 s, and the run goes on", { timeout: 90_000 }, async () => {
+  const tag = uniqueTag("uat-mcp");
+  const stuckTag = uniqueTag("uat-mcp-stuck");
+  const w = new World();
+  w.configure({ mcp_servers: { fast: calc(tag), stuck: calc(stuckTag, { MCP_TEST_DELAY_MS: "600000" }) } });
+  let result = "";
+  let firstCallAt = 0;
+  const api = await fakeApi(
+    scripted([
+      (r) => {
+        firstCallAt = Date.now();
+        return [call(r, "mcp__fast__add", { a: 2, b: 3 })];
+      },
+      (r) => {
+        result = lastResult(r);
+        return say("ok");
+      },
+    ]),
+  );
+  try {
+    const started = Date.now();
+    const r = await w.run(["-p", "add"], { env: { ANTHROPIC_BASE_URL: api.url }, timeoutMs: 80_000 });
+    assert.equal(r.code, 0, r.stderr);
+    const waited = (firstCallAt - started) / 1000;
+    assert.ok(waited >= 18 && waited < 45, `the first model call came ${waited.toFixed(1)}s after the start`);
+    assert.match(r.stderr, /✗ stuck\s+.*20\s?s/);
+    assert.match(r.stderr, /✓ fast\s+2 tools/);
+    assert.deepEqual(toolNames(api.requests[0]), ["bash", "mcp__fast__add", "mcp__fast__fail"]);
+    assert.equal(result.trim(), "5");
+  } finally {
+    await api.close();
+    await waitGone(tag);
+    // Not promised by the docs: the timed-out server may outlive the run (it never reads its stdin).
+    for (const pid of await pidsWith(stuckTag)) process.kill(pid, "SIGKILL");
   }
 });
 
@@ -501,3 +540,123 @@ test("mcp-tools-fixed: a server that connects after the first model call isn't a
     await api.close();
   }
 });
+
+// ---- mcp-remote-servers ----------------------------------------------------
+
+/** Runs `-p` against a model that calls mcp__<server>__echo once; returns the run and the tool result. */
+async function echoThrough(w: World, server: string, env: Record<string, string> = {}) {
+  let result = "";
+  const api = await fakeApi(
+    scripted([
+      (r) => [call(r, `mcp__${server}__echo`, { text: "over the wire" })],
+      (r) => {
+        result = lastResult(r);
+        return say("ok");
+      },
+    ]),
+  );
+  try {
+    const r = await w.run(["-p", "echo"], { env: { ANTHROPIC_BASE_URL: api.url, ...env } });
+    return { r, result, tools: api.requests.length ? toolNames(api.requests[0]) : [] };
+  } finally {
+    await api.close();
+  }
+}
+
+test("mcp-remote-servers: a server with a url is reached over streamable HTTP by default, and its tools work", { timeout: 60_000 }, async () => {
+  const srv = await mcpHttpServer();
+  const w = new World();
+  w.configure({ mcp_servers: { remote: { url: srv.url }, typed: { type: "http", url: srv.url } } });
+  try {
+    const { r, result, tools } = await echoThrough(w, "remote");
+    assert.equal(r.code, 0, r.stderr);
+    assert.deepEqual(tools, ["bash", "mcp__remote__echo", "mcp__typed__echo"]);
+    assert.match(r.stderr, /✓ remote\s+1 tool/);
+    assert.match(r.stderr, /✓ typed\s+1 tool/);
+    assert.equal(result.trim(), "echo: over the wire");
+    assert.ok(srv.requests.some((q) => q.path === "/mcp" && q.method === "POST"), "the server got POSTs at its url");
+    assert.ok(!srv.requests.some((q) => q.path === "/sse"), "SSE isn't used");
+  } finally {
+    await srv.close();
+  }
+});
+
+test("mcp-remote-servers: a server with type sse is reached over SSE, and its tools work", { timeout: 60_000 }, async () => {
+  const srv = await mcpHttpServer();
+  const w = new World();
+  w.configure({ mcp_servers: { old: { type: "sse", url: srv.sseUrl } } });
+  try {
+    const { r, result, tools } = await echoThrough(w, "old");
+    assert.equal(r.code, 0, r.stderr);
+    assert.deepEqual(tools, ["bash", "mcp__old__echo"]);
+    assert.equal(result.trim(), "echo: over the wire");
+    assert.ok(srv.requests.some((q) => q.path === "/sse" && q.method === "GET"), "the event stream was opened");
+    assert.ok(srv.requests.some((q) => q.path === "/messages" && q.method === "POST"), "messages were posted");
+    assert.ok(!srv.requests.some((q) => q.path === "/mcp"), "streamable HTTP isn't used");
+  } finally {
+    await srv.close();
+  }
+});
+
+test("mcp-remote-servers: headers are sent with the server's requests, with ${VAR} read from the environment", { timeout: 60_000 }, async () => {
+  const http = await mcpHttpServer();
+  const sse = await mcpHttpServer();
+  const w = new World();
+  const headers = { Authorization: "Bearer ${UAT_DOCS_TOKEN}", "X-Uat-Plain": "plain-value" };
+  w.configure({ mcp_servers: { docs: { type: "http", url: http.url, headers }, old: { type: "sse", url: sse.sseUrl, headers } } });
+  try {
+    const { r, result } = await echoThrough(w, "docs", { UAT_DOCS_TOKEN: "tok-123" });
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(result.trim(), "echo: over the wire");
+    for (const [name, srv] of [["http", http], ["sse", sse]] as const) {
+      assert.ok(srv.requests.length > 0, `the ${name} server got requests`);
+      for (const q of srv.requests) {
+        assert.equal(q.headers.authorization, "Bearer tok-123", `${name} ${q.method} ${q.path}`);
+        assert.equal(q.headers["x-uat-plain"], "plain-value", `${name} ${q.method} ${q.path}`);
+      }
+    }
+  } finally {
+    await http.close();
+    await sse.close();
+  }
+});
+
+// ---- mcp-resumed-session ---------------------------------------------------
+
+/** The ids of the sessions stored in the world. */
+const sessionIds = (w: World): string[] => fs.readdirSync(path.join(w.freeholdHome, "sessions"));
+
+for (const how of ["--resume ID", "-c"] as const) {
+  test(`mcp-resumed-session: a session resumed with ${how} connects MCP servers in the background; the first message waits, Esc skips them`, { skip: noPty, timeout: 120_000 }, async () => {
+    const tag = uniqueTag("uat-mcp");
+    const w = new World();
+    let n = 0;
+    const api = await fakeApi(() => say(`reply number ${++n}`));
+    // An earlier session, made without servers.
+    const first = await w.run(["-p", "remember the word walnut"], { env: { ANTHROPIC_BASE_URL: api.url } });
+    assert.equal(first.code, 0, first.stderr);
+    const [id] = sessionIds(w);
+    assert.ok(id, "the first run stored a session");
+    w.mcpServers({ fast: { tag }, stuck: { tag, env: { MCP_TEST_DELAY_MS: "600000" } } });
+    const t = w.term(how === "-c" ? ["-c"] : ["--resume", id], { env: { ANTHROPIC_BASE_URL: api.url } });
+    try {
+      await t.waitFor("the resumed prompt with fast connected, stuck pending", () => t.frame().includes(PROMPT) && /MCP 1\/2 · stuck starting…/.test(t.frame()));
+      await t.submit("hello again");
+      await t.waitFor("the waiting line", () => /Waiting for MCP servers: stuck starting…/.test(t.frame()));
+      await sleep(500);
+      assert.equal(api.requests.length, 1, "no model call while waiting");
+      t.send("\x1b");
+      await t.waitFor("the reply", () => t.text().includes("reply number 2"));
+      assert.match(t.text(), /skipped stuck \(still starting\); left out of this session/);
+      const req = api.requests[1];
+      assert.deepEqual(toolNames(req), ["bash", "mcp__fast__add", "mcp__fast__fail"]);
+      assert.match(JSON.stringify(req.messages), /walnut/, "it's the resumed conversation");
+      assert.deepEqual(sessionIds(w), [id], "no new session");
+      assert.equal(await t.quit(), 0);
+      await waitGone(tag);
+    } finally {
+      await t.kill();
+      await api.close();
+    }
+  });
+}
