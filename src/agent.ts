@@ -6,7 +6,7 @@ import path from "node:path";
 import { runBash, truncateOutput, type BashResult, type DetachedRun } from "./bash.js";
 import { JobManager, logTail, type Job } from "./jobs.js";
 import { costOf, type UsageLike } from "./pricing.js";
-import { allProviders, providerEffort, splitModel, streamChat, type ProviderConfig } from "./providers.js";
+import { UnknownProviderError, allProviders, providerEffort, splitModel, streamChat, type ProviderConfig } from "./providers.js";
 import { systemPrompt } from "./prompt.js";
 import type { AgentDefinition, ExtensionPlan } from "./agents.js";
 import { type Budget, childCost, childEnv, exhausted, reportToParent } from "./subagent.js";
@@ -776,9 +776,10 @@ export class Agent {
           }
           return null;
         }
-        // Typed API errors were already retried by the SDK; a dropped
-        // connection or an unparseable streamed tool input is re-issued here.
-        if (err instanceof Anthropic.APIError || attempt >= 2) throw err;
+        // Typed API errors were already retried by the SDK, and an unknown
+        // provider never resolves; a dropped connection or an unparseable
+        // streamed tool input is re-issued here.
+        if (err instanceof Anthropic.APIError || err instanceof UnknownProviderError || attempt >= 2) throw err;
         if (partial) this.emit({ type: "text_done", text: partial });
         this.emit({ type: "retry", attempt: attempt + 1, error: String(err) });
         await new Promise((r) => setTimeout(r, 500 * 2 ** attempt));

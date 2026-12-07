@@ -14,6 +14,7 @@ import { agentExtensionSummary, agentOverrides, discoverAgents, missingServersTe
 import { alive, childCost, exhausted, lineageFromEnv } from "./subagent.js";
 import { App } from "./ui/App.js";
 import { killAllJobs } from "./jobs.js";
+import { allProviders, splitModel } from "./providers.js";
 import { VERSION } from "./version.js";
 
 const USAGE = `freehold — a FreeHand-style terminal coding agent
@@ -172,6 +173,13 @@ async function main(): Promise<number> {
 
   const resumed = !!meta;
   if (meta && !v.model && meta.model) config.model = meta.model;
+  // A model whose provider isn't built in or configured can never be called.
+  try {
+    splitModel(config.model, allProviders(config.providers));
+  } catch (e) {
+    process.stderr.write(`${(e as Error).message}\n`);
+    return 2;
+  }
   // Remember the agent by name, or by absolute path when it was given as a file.
   const agentRef = definition ? (/[\/]|\.md$/i.test(spec!) ? definition.path : definition.name) : undefined;
   if (meta && v.agent) meta.agent = agentRef;

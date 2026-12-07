@@ -112,12 +112,29 @@ test("provider-models: an unknown provider prefix is an error that lists the kno
   }
 });
 
-test("headless-exit-codes: a model with an unknown provider prefix can't start: exit 2, without retrying", { timeout: 60_000, todo: "issue #20: it retries the call, then exits 1" }, async () => {
+test("headless-exit-codes: a model with an unknown provider prefix can't start: exit 2, without retrying", { timeout: 60_000 }, async () => {
   const api = await fakeApi(() => text("from anthropic"));
   try {
     const r = await new World().run(["-p", "hello", "-m", "nosuch/model"], { env: { ANTHROPIC_BASE_URL: api.url } });
     assert.equal(r.code, 2, r.stderr);
+    assert.match(r.stderr, /nosuch/);
     assert.doesNotMatch(r.stderr, /retry/);
+    assert.equal(api.requests.length, 0);
+  } finally {
+    await api.close();
+  }
+});
+
+test("headless-exit-codes: a \"model\" in config with an unknown provider prefix can't start: exit 2", { timeout: 60_000 }, async () => {
+  const api = await fakeApi(() => text("from anthropic"));
+  try {
+    const w = new World();
+    w.configure({ model: "nosuch/model" });
+    const r = await w.run(["-p", "hello"], { env: { ANTHROPIC_BASE_URL: api.url } });
+    assert.equal(r.code, 2, r.stderr);
+    assert.match(r.stderr, /nosuch/);
+    assert.doesNotMatch(r.stderr, /retry/);
+    assert.equal(api.requests.length, 0);
   } finally {
     await api.close();
   }

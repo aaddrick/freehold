@@ -217,3 +217,15 @@ test("a resumed transcript rebuilds the scrollback without harness text", async 
   assert.equal(tools.calls[0].description, "Try a thing");
   assert.equal(tools.calls[0].failed, true);
 });
+
+test("an unknown provider fails the turn at once, without retries", async () => {
+  const { sdkClient } = await import("../src/agent.js");
+  const meta = createSession(home, "nosuch/model");
+  const agent = new Agent(meta, { ...DEFAULT_CONFIG, model: "nosuch/model" }, sdkClient());
+  const events: any[] = [];
+  agent.on((e) => events.push(e));
+  const end = await agent.runTurn("hi");
+  assert.equal(end.reason, "error");
+  assert.equal(events.filter((e) => e.type === "retry").length, 0);
+  assert.ok(events.some((e) => e.type === "notice" && /Unknown provider "nosuch"/.test(e.text)));
+});
