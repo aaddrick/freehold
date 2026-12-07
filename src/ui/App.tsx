@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { Box, Static, Text, useApp, useInput, usePaste, useWindowSize } from "ink";
+import { Box, Static, Text, useApp, useInput, usePaste, useWindowSize, type Key } from "ink";
 import { Agent, formatDuration, formatTokens, type AgentEvent, type Extensions, type Meter, type ModelClient } from "../agent.js";
 import { runBash } from "../bash.js";
 import { EFFORTS, type Config, type Effort } from "../config.js";
@@ -14,7 +14,7 @@ import { allProviders, providerModels, splitModel } from "../providers.js";
 import { createSession, gitRoot, listSessions, loadMeta, saveMeta, sessionPaths, type SessionMeta } from "../session.js";
 import { HOOK_EVENTS } from "../config.js";
 import { discoverSkills, skillInvocation } from "../skills.js";
-import { DoublePress } from "./keys.js";
+import { DoublePress, splitCtrlKeys } from "./keys.js";
 import { formatJobs, jobStatus, jobsBadge } from "../jobs.js";
 import { mcpProgress, mcpSummary, statusLine as mcpStatusLine } from "./startup.js";
 import { McpManager } from "../mcp.js";
@@ -638,163 +638,167 @@ export function App({ initial, resumed, makeClient, ext = {} }: AppProps) {
     { isActive: !picker },
   );
 
-  useInput(
-    (input, key) => {
-      const ed = edRef.current;
-      // History search mode (Ctrl-R).
-      if (search) {
-        if (key.escape || (key.ctrl && input === "g") || (key.ctrl && input === "c")) return setSearch(null);
-        if (key.return) {
-          const hit = history.current.items[search.index];
-          if (hit !== undefined) setEd(E.fromText(hit));
-          return setSearch(null);
-        }
-        if (key.ctrl && input === "r") {
-          const i = history.current.search(search.query, search.index);
-          return setSearch({ ...search, index: i === -1 ? search.index : i });
-        }
-        if (key.backspace || key.delete) {
-          const q = search.query.slice(0, -1);
-          return setSearch({ query: q, index: history.current.search(q) });
-        }
-        if (input && !key.ctrl && !key.meta) {
-          const q = search.query + input;
-          return setSearch({ query: q, index: history.current.search(q) });
-        }
-        return;
+  const onKey = (input: string, key: Key) => {
+    const ed = edRef.current;
+    // History search mode (Ctrl-R).
+    if (search) {
+      if (key.escape || (key.ctrl && input === "g") || (key.ctrl && input === "c")) return setSearch(null);
+      if (key.return) {
+        const hit = history.current.items[search.index];
+        if (hit !== undefined) setEd(E.fromText(hit));
+        return setSearch(null);
       }
+      if (key.ctrl && input === "r") {
+        const i = history.current.search(search.query, search.index);
+        return setSearch({ ...search, index: i === -1 ? search.index : i });
+      }
+      if (key.backspace || key.delete) {
+        const q = search.query.slice(0, -1);
+        return setSearch({ query: q, index: history.current.search(q) });
+      }
+      if (input && !key.ctrl && !key.meta) {
+        const q = search.query + input;
+        return setSearch({ query: q, index: history.current.search(q) });
+      }
+      return;
+    }
 
-      if (overlay && (key.escape || key.return || input === "q")) return setOverlay(null);
+    if (overlay && (key.escape || key.return || input === "q")) return setOverlay(null);
 
-      // Stop / clear / quit.
-      if (key.ctrl && input === "c") {
-        if (ctrlC.current.press()) {
-          agent.stop();
-          exit();
-          return;
-        }
-        if (agent.skipMcpWait()) return flashHint("Press Ctrl-C again to quit");
-        if (agent.running) agent.stop();
-        else if (ed.text) setEd(E.empty);
-        return flashHint("Press Ctrl-C again to quit");
-      }
-      if (key.escape) {
-        const now = Date.now();
-        if (agent.skipMcpWait()) {
-          // the message goes out without the servers still starting
-        } else if (agent.running) {
-          agent.stop();
-        } else if (now - lastEsc.current < 600) {
-          setEd(E.empty);
-        }
-        lastEsc.current = now;
-        return;
-      }
-      if (key.ctrl && input === "d") {
-        if (ed.text) return setEd(E.del);
-        const now = Date.now();
-        if (agent.running && now - lastCtrlD.current > 1500) {
-          lastCtrlD.current = now;
-          return setHint("Ctrl-D again to stop and quit");
-        }
+    // Stop / clear / quit.
+    if (key.ctrl && input === "c") {
+      if (ctrlC.current.press()) {
         agent.stop();
         exit();
         return;
       }
-
-      // Submit / newline.
-      if (key.return && key.meta) return setEd((s) => E.insert(s, "\n"));
-      if (input === "\n" || (key.ctrl && input === "j")) return setEd((s) => E.insert(s, "\n"));
-      if (key.return) return void submit();
-
-      // Global shortcuts.
-      if (key.ctrl && input === "l") return redraw();
-      if (key.ctrl && input === "o") return setShowFull((v) => !v);
-      if (key.ctrl && input === "r") return setSearch({ query: "", index: history.current.items.length - 1 });
-      if (key.meta && input === "p") return pickModel();
-      if (key.ctrl && input === "g") {
-        const tmp = path.join(os.tmpdir(), `freehold-input-${process.pid}.md`);
-        fs.writeFileSync(tmp, ed.text);
-        void openInEditor(tmp).then(() => {
-          try {
-            setEd(E.fromText(fs.readFileSync(tmp, "utf8").replace(/\n$/, "")));
-          } catch {
-            // editor wrote nothing
-          }
-        });
-        return;
+      if (agent.skipMcpWait()) return flashHint("Press Ctrl-C again to quit");
+      if (agent.running) agent.stop();
+      else if (ed.text) setEd(E.empty);
+      return flashHint("Press Ctrl-C again to quit");
+    }
+    if (key.escape) {
+      const now = Date.now();
+      if (agent.skipMcpWait()) {
+        // the message goes out without the servers still starting
+      } else if (agent.running) {
+        agent.stop();
+      } else if (now - lastEsc.current < 600) {
+        setEd(E.empty);
       }
-      if (input === "?" && !ed.text) return setOverlay(SHORTCUTS);
+      lastEsc.current = now;
+      return;
+    }
+    if (key.ctrl && input === "d") {
+      if (ed.text) return setEd(E.del);
+      const now = Date.now();
+      if (agent.running && now - lastCtrlD.current > 1500) {
+        lastCtrlD.current = now;
+        return setHint("Ctrl-D again to stop and quit");
+      }
+      agent.stop();
+      exit();
+      return;
+    }
 
-      // History / queued message.
-      if (key.upArrow) {
-        if (!ed.text && agent.running) {
-          const q = agent.unqueue();
-          if (q !== null) {
-            setQueued([...agent.queued]);
-            setItems((xs) => {
-              const i = [...xs].reverse().findIndex((x) => x.kind === "user" && x.queued && x.text === q);
-              if (i === -1) return xs;
-              const idx = xs.length - 1 - i;
-              return [...xs.slice(0, idx), { kind: "notice", level: "info", text: `took back: ${q}` }, ...xs.slice(idx + 1)];
-            });
-            return setEd(E.fromText(q));
-          }
+    // Submit / newline.
+    if (key.return && key.meta) return setEd((s) => E.insert(s, "\n"));
+    if (input === "\n" || (key.ctrl && input === "j")) return setEd((s) => E.insert(s, "\n"));
+    if (key.return) return void submit();
+
+    // Global shortcuts.
+    if (key.ctrl && input === "l") return redraw();
+    if (key.ctrl && input === "o") return setShowFull((v) => !v);
+    if (key.ctrl && input === "r") return setSearch({ query: "", index: history.current.items.length - 1 });
+    if (key.meta && input === "p") return pickModel();
+    if (key.ctrl && input === "g") {
+      const tmp = path.join(os.tmpdir(), `freehold-input-${process.pid}.md`);
+      fs.writeFileSync(tmp, ed.text);
+      void openInEditor(tmp).then(() => {
+        try {
+          setEd(E.fromText(fs.readFileSync(tmp, "utf8").replace(/\n$/, "")));
+        } catch {
+          // editor wrote nothing
         }
-        if (!E.onFirstLine(ed)) return setEd((s) => E.vertical(s, -1));
-        const h = history.current.items;
-        if (h.length === 0) return;
-        if (histPos.current === null) {
-          draft.current = ed.text;
-          histPos.current = h.length;
-        }
-        histPos.current = Math.max(0, histPos.current - 1);
-        return setEd(E.fromText(h[histPos.current]!));
-      }
-      if (key.downArrow) {
-        if (!E.onLastLine(ed)) return setEd((s) => E.vertical(s, 1));
-        if (histPos.current === null) return;
-        const h = history.current.items;
-        histPos.current += 1;
-        if (histPos.current >= h.length) {
-          histPos.current = null;
-          return setEd(E.fromText(draft.current));
-        }
-        return setEd(E.fromText(h[histPos.current]!));
-      }
+      });
+      return;
+    }
+    if (input === "?" && !ed.text) return setOverlay(SHORTCUTS);
 
-      // Editing.
-      if (key.leftArrow) return setEd(key.meta || key.ctrl ? E.wordLeft : E.left);
-      if (key.rightArrow) return setEd(key.meta || key.ctrl ? E.wordRight : E.right);
-      if (key.home || (key.ctrl && input === "a")) return setEd(E.home);
-      if (key.end || (key.ctrl && input === "e")) return setEd(E.end);
-      if (key.ctrl && input === "b") {
-        // While a command runs, Ctrl-B moves it to the background; otherwise it is readline's cursor-left.
-        const job = agent.background();
-        if (job) return flashHint(`moved to the background as job ${job.id} · /jobs`, 3000);
-        return setEd(E.left);
+    // History / queued message.
+    if (key.upArrow) {
+      if (!ed.text && agent.running) {
+        const q = agent.unqueue();
+        if (q !== null) {
+          setQueued([...agent.queued]);
+          setItems((xs) => {
+            const i = [...xs].reverse().findIndex((x) => x.kind === "user" && x.queued && x.text === q);
+            if (i === -1) return xs;
+            const idx = xs.length - 1 - i;
+            return [...xs.slice(0, idx), { kind: "notice", level: "info", text: `took back: ${q}` }, ...xs.slice(idx + 1)];
+          });
+          return setEd(E.fromText(q));
+        }
       }
-      if (key.ctrl && input === "f") return setEd(E.right);
-      if (key.ctrl && input === "u") return setEd(E.killLineBack);
-      if (key.ctrl && input === "k") return setEd(E.killLineFwd);
-      if ((key.ctrl && input === "w") || (key.meta && (key.backspace || key.delete))) return setEd(E.killWordBack);
-      if (key.meta && input === "b") return setEd(E.wordLeft);
-      if (key.meta && input === "f") return setEd(E.wordRight);
-      // Most terminals send DEL (0x7f) for Backspace, which Ink reports as delete.
-      if (key.backspace || key.delete) return setEd(E.backspace);
-      if (key.tab) return setEd((s) => E.insert(s, "  "));
-      if (input && !key.ctrl && !key.meta) {
-        setHint(null);
-        // Several keys can arrive in one read (a busy TUI, a fast typist, a
-        // slow link), and Enter isn't split out of them. Paste comes through
-        // usePaste, so a carriage return here is Enter: send what's before it
-        // and keep typing what's after it.
-        const lines = input.split(/\r\n?/);
-        lines.forEach((line, i) => {
-          if (i > 0) void submit();
-          if (line) setEd((s) => E.insert(s, line));
-        });
+      if (!E.onFirstLine(ed)) return setEd((s) => E.vertical(s, -1));
+      const h = history.current.items;
+      if (h.length === 0) return;
+      if (histPos.current === null) {
+        draft.current = ed.text;
+        histPos.current = h.length;
       }
+      histPos.current = Math.max(0, histPos.current - 1);
+      return setEd(E.fromText(h[histPos.current]!));
+    }
+    if (key.downArrow) {
+      if (!E.onLastLine(ed)) return setEd((s) => E.vertical(s, 1));
+      if (histPos.current === null) return;
+      const h = history.current.items;
+      histPos.current += 1;
+      if (histPos.current >= h.length) {
+        histPos.current = null;
+        return setEd(E.fromText(draft.current));
+      }
+      return setEd(E.fromText(h[histPos.current]!));
+    }
+
+    // Editing.
+    if (key.leftArrow) return setEd(key.meta || key.ctrl ? E.wordLeft : E.left);
+    if (key.rightArrow) return setEd(key.meta || key.ctrl ? E.wordRight : E.right);
+    if (key.home || (key.ctrl && input === "a")) return setEd(E.home);
+    if (key.end || (key.ctrl && input === "e")) return setEd(E.end);
+    if (key.ctrl && input === "b") {
+      // While a command runs, Ctrl-B moves it to the background; otherwise it is readline's cursor-left.
+      const job = agent.background();
+      if (job) return flashHint(`moved to the background as job ${job.id} · /jobs`, 3000);
+      return setEd(E.left);
+    }
+    if (key.ctrl && input === "f") return setEd(E.right);
+    if (key.ctrl && input === "u") return setEd(E.killLineBack);
+    if (key.ctrl && input === "k") return setEd(E.killLineFwd);
+    if ((key.ctrl && input === "w") || (key.meta && (key.backspace || key.delete))) return setEd(E.killWordBack);
+    if (key.meta && input === "b") return setEd(E.wordLeft);
+    if (key.meta && input === "f") return setEd(E.wordRight);
+    // Most terminals send DEL (0x7f) for Backspace, which Ink reports as delete.
+    if (key.backspace || key.delete) return setEd(E.backspace);
+    if (key.tab) return setEd((s) => E.insert(s, "  "));
+    if (input && !key.ctrl && !key.meta) {
+      setHint(null);
+      // Several keys can arrive in one read (a busy TUI, a fast typist, a
+      // slow link), and Enter isn't split out of them. Paste comes through
+      // usePaste, so a carriage return here is Enter: send what's before it
+      // and keep typing what's after it.
+      const lines = input.split(/\r\n?/);
+      lines.forEach((line, i) => {
+        if (i > 0) void submit();
+        if (line) setEd((s) => E.insert(s, line));
+      });
+    }
+  };
+  useInput(
+    (input, key) => {
+      // A Ctrl key can arrive in one read with the keys after it: handle each in turn.
+      for (const [i, k] of splitCtrlKeys(input, key)) onKey(i, k);
     },
     { isActive: !picker },
   );
