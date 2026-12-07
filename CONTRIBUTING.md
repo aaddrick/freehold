@@ -33,14 +33,16 @@ Needs Node 22 or newer, and python3 for the TUI tests.
 ```sh
 npm ci
 npm run dev         # run the TUI from source
+npm run demo        # the TUI against a scripted fake model: no API key, no cost
 npm run typecheck
 npm test
-npm run test:uat    # acceptance tests: the built CLI against uat/intents
-npm run build
+npm run test:uat    # builds, then the acceptance tests: the built CLI against uat/intents
+npm run uat:guard   # checks this branch's changes to existing intents and tests
 ```
 
-CI runs typecheck, both test suites and the build on Ubuntu and macOS with
-Node 22 and 24. A change merges only when all of it passes.
+CI runs typecheck and both test suites (which include the build) on Ubuntu and
+macOS with Node 22 and 24, plus the contract check. A change merges only when
+all of it passes.
 
 ## Intents and acceptance tests
 
@@ -56,3 +58,7 @@ an existing intent or acceptance test, use a commit of its own, without
 Start the subject with the area, then say what changed:
 `Jobs: SIGKILL the process group if any member outlives SIGTERM`. Keep each
 commit to one change, and put `Fixes #N` in the body when it closes an issue.
+
+Coding agents follow [AGENTS.md](AGENTS.md) too. Among other things, it asks
+them to comment on the issue once it's closed with the model, reasoning
+effort, context size and cost of the session that worked it.
