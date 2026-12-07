@@ -52,7 +52,6 @@ jobs:
         if: steps.plan.outputs.release == 'true'
         env:
           VERSION: ${{ steps.plan.outputs.version }}
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           if npm view "@aaddrick/freehold@$VERSION" version >/dev/null 2>&1; then
             echo "@aaddrick/freehold@$VERSION is already on npm"

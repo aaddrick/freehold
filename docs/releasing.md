@@ -51,6 +51,12 @@ It needs `gh` signed in.
 ## Publishing to npm
 
 The workflow publishes with npm trusted publishing: npm trusts this repo's
-Release workflow, so no npm token is stored. If an `NPM_TOKEN` secret is set,
-it's used instead, which is how the very first release gets out before the
-package exists on npm.
+`release.yml` workflow, so no npm token is stored anywhere, and each version
+on npm links back to the commit and run that built it.
+
+Trusted publishing can only be set up for a package that already exists, so
+0.1.0 was published by hand with 2FA, and the Release workflow then tagged and
+announced it. If the trust is ever lost, set it up again on npmjs.com
+(@aaddrick/freehold, Settings, Trusted publishing, GitHub Actions:
+`aaddrick` / `freehold` / `release.yml`) or with
+`npm trust github @aaddrick/freehold --file release.yml --repo aaddrick/freehold --allow-publish`.
