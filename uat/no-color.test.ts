@@ -21,6 +21,13 @@ function colorSgrs(raw: string): string[] {
   return found;
 }
 
+/**
+ * Whether `screen` shows `word` as command output. The command line itself
+ * (`printf '...word...'`) also contains the word, so lines with `printf` don't count.
+ */
+const showsOutput = (screen: string, word: string) =>
+  screen.split("\n").some((l) => l.includes(word) && !l.includes("printf"));
+
 /** A model that runs a command printing red text, then replies with some Markdown. */
 const model = (req: any): Block[] => {
   const last = req.messages.at(-1);
@@ -40,11 +47,13 @@ async function tour(env: Record<string, string>): Promise<string> {
     await t.submit("go");
     await t.waitFor("the reply", () => t.text().includes("a bullet") && t.frame().includes(PROMPT));
     t.send("\x0f"); // Ctrl-O: the command's full output
-    await t.waitFor("the tool output", () => t.frame().includes("red-out"));
+    await t.waitFor("the tool output", () => showsOutput(t.frame(), "red-out"));
     t.send("\x0f");
-    await t.waitFor("the output to hide", () => !t.frame().includes("red-out"));
+    await t.waitFor("the output to hide", () => !showsOutput(t.frame(), "red-out"));
     await t.submit("!printf '\\033[32mgreen-out\\033[0m\\n'");
-    await t.waitFor("the shell output", () => t.text().includes("green-out"));
+    // Wait for the command to have run and the input to be empty again, so the
+    // next keys aren't read together with this Enter (that would be a paste).
+    await t.waitFor("the shell output", () => showsOutput(t.text(), "green-out") && t.frame().includes(PROMPT));
     await t.submit("/model");
     await t.waitFor("the model picker", () => t.frame().includes("Enter select"));
     t.send("\x1b");
