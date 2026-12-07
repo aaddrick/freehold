@@ -1,6 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
+import type { Readable } from "node:stream";
+
+/** How long to wait for a moved job's pipes after it exits when a detached grandchild still holds them. */
+const DETACHED_GRACE_MS = 250;
 
 /** A command running (or that ran) in the background. */
 export interface Job {
@@ -100,21 +104,38 @@ export class JobManager {
     return { id, command, description, pid, start, end: null, logPath: path.join(this.dir, `${id}.log`), exitCode: null, signal: null, origin, killed: false };
   }
 
-  private register(job: Job, child: ChildProcess, onExit: () => void = () => {}): void {
+  /**
+   * Track `child` as `job`. A job writing straight to its log is finished as
+   * soon as it exits: its output is already in the log, and the model hears of
+   * it before anything can see its process group gone. A job whose output
+   * comes through `pipes` (one moved from the foreground) is finished once
+   * those close, or a moment after exit if a detached grandchild holds them.
+   */
+  private register(job: Job, child: ChildProcess, pipes: Array<Readable | null> = [], onExit: () => void = () => {}): void {
     this.jobs.push(job);
     this.disposed = false;
     live.add(this);
     hookProcessExit();
+    const finish = (code: number | null, signal: NodeJS.Signals | null) => {
+      onExit();
+      if (job.end !== null) return;
+      job.end = Date.now();
+      job.exitCode = code;
+      job.signal = signal;
+      if (!this.disposed) this.listener(job, "finished");
+    };
     child.on("exit", (code, signal) => {
-      // Give buffered output a moment to reach the log.
-      setTimeout(() => {
-        onExit();
-        if (job.end !== null) return;
-        job.end = Date.now();
-        job.exitCode = code;
-        job.signal = signal;
-        if (!this.disposed) this.listener(job, "finished");
-      }, 30);
+      const open = pipes.filter((p): p is Readable => !!p && !p.readableEnded && !p.destroyed);
+      if (open.length === 0) return finish(code, signal);
+      let left = open.length;
+      const timer = setTimeout(() => finish(code, signal), DETACHED_GRACE_MS);
+      for (const p of open) {
+        p.once("end", () => {
+          if (--left > 0) return;
+          clearTimeout(timer);
+          finish(code, signal);
+        });
+      }
     });
     this.listener(job, "started");
   }
@@ -164,7 +185,7 @@ export class JobManager {
       (s as unknown as { unref?: () => void } | null)?.unref?.();
     }
     child.unref();
-    this.register(job, child, () => {
+    this.register(job, child, [child.stdout, child.stderr], () => {
       // Stop reading pipes a grandchild may still hold.
       child.stdout?.destroy();
       child.stderr?.destroy();
