@@ -1,6 +1,6 @@
 # Background jobs
 
-Source: README.md
+Source: docs/background-jobs.md
 
 - A bash call with `run_in_background: true` returns at once with the job id, its log file (`~/.freehold/sessions/<id>/jobs/<n>.log`) and its process group id.
 - The job's stdout and stderr both go to its log file.
