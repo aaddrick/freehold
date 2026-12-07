@@ -61,17 +61,18 @@ class Repo {
     this.data.issues[n] = { title, labels };
   }
 
-  run(...args: string[]): { code: number; stdout: string; stderr: string } {
+  run(args: string[], extraEnv: Record<string, string> = {}): { code: number; stdout: string; stderr: string } {
     fs.writeFileSync(this.ghData, JSON.stringify(this.data));
     const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${this.bin}${path.delimiter}${process.env.PATH}`, FAKE_GH: this.ghData };
     for (const k of ["GITHUB_SERVER_URL", "GITHUB_REPOSITORY", "GH_TOKEN", "GITHUB_TOKEN"]) delete env[k];
+    Object.assign(env, extraEnv);
     const r = spawnSync(process.execPath, [script, ...args], { cwd: this.dir, env, encoding: "utf8", timeout: 30_000 });
     Object.assign(this.data, JSON.parse(fs.readFileSync(this.ghData, "utf8")));
     return { code: r.status ?? 1, stdout: r.stdout, stderr: r.stderr };
   }
 
   plan(): any {
-    const r = this.run("plan");
+    const r = this.run(["plan"]);
     assert.equal(r.code, 0, r.stderr);
     return JSON.parse(r.stdout);
   }
@@ -176,8 +177,9 @@ test("releases: each closed issue is told which release it shipped in, once", { 
   repo.commit("Area: fix\n\nFixes #5");
   repo.commit("Area: feature\n\nCloses #6");
   repo.tag("v0.2.0");
-  for (let i = 0; i < 2; i++) {
-    const r = repo.run("announce", "v0.2.0");
+  // Once in Actions, where the comment links to the release, then again.
+  for (const env of [{ GITHUB_REPOSITORY: "aaddrick/freehold", GITHUB_SERVER_URL: "https://github.com" }, {}]) {
+    const r = repo.run(["announce", "v0.2.0"], env);
     assert.equal(r.code, 0, r.stderr);
   }
   for (const n of [5, 6]) {
