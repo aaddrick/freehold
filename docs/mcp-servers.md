@@ -43,5 +43,7 @@ still validates the call. A branch that isn't an object schema skips the tool. T
 characters. A
 server that fails to start is reported and skipped. Stdio servers' stderr goes
 to `~/.freehold/mcp-logs/<server>.log`. `type` is `stdio` (default with
-`command`), `http` (streamable HTTP, default with `url`), or `sse`. `${VAR}` in
-`env` and `headers` is read from your environment. `/mcp` shows status.
+`command`), `http` (streamable HTTP, default with `url`), or `sse`. A stdio
+server runs in the session's folder unless it sets `cwd`. `${VAR}` in `env`
+and `headers` is read from your environment. `"disabled": true` keeps a server
+configured but doesn't start it. `/mcp` shows status.
