@@ -23,9 +23,9 @@ async function ready(t: Term): Promise<void> {
 }
 
 /**
- * The completion list: the indented `❯ /name` lines Ink drew after the input
- * box. A frame holds only what changed, so lines that didn't change (the input
- * box while you type a character) are taken from the last one that redrew them.
+ * The completion list: the indented `❯ /name` lines drawn under the input box.
+ * Ink's frame holds only what changed, so these are read from the frame that
+ * last redrew the list.
  */
 function suggestions(t: Term): string[] {
   const lines = t.frame().split("\n");
@@ -58,7 +58,8 @@ test("slash-completion: / lists the commands and the list narrows with each char
     t.send("/");
     await t.waitFor("the command list", () => suggestions(t).length > 0);
     const all = suggestions(t);
-    // Commands are listed, best match first; there are more than fit, so Tab and /help reach the rest.
+    // Commands are listed, best match first; more than fit at once, and the
+    // list says so.
     assert.ok(all.length > 0 && all.every((l) => l.startsWith("/")), `only commands are listed:\n${all.join("\n")}`);
     assert.ok(all.some((l) => l.startsWith("/diff")), `a command is offered:\n${all.join("\n")}`);
     assert.ok(t.frame().includes("more"), `the list says there are more:\n${t.frame()}`);
@@ -162,7 +163,7 @@ test("slash-completion: Enter sends what's typed and doesn't run the marked matc
   try {
     await ready(t);
     t.send("/frobnic"); // no such command
-    await t.waitFor("the input to hold /fro", () => inputLine(t).includes("/fro"));
+    await t.waitFor("the input to hold /frobnic", () => inputLine(t).includes("/frobnic"));
     await sleep(500);
     assert.equal(suggestions(t).length, 0, "nothing matches /frobnic");
     t.send("ate\r"); // finish the word and send it: Enter doesn't run the marked match
