@@ -3,6 +3,7 @@
 // module translates one request to Chat Completions and streams the reply
 // back as Messages API events, so the rest of the harness doesn't change.
 import Anthropic from "@anthropic-ai/sdk";
+import { EFFORTS, type Effort } from "./config.js";
 
 type CreateParams = Anthropic.Beta.Messages.MessageCreateParamsNonStreaming;
 type StreamEvent = Anthropic.Beta.Messages.BetaRawMessageStreamEvent;
@@ -22,8 +23,12 @@ export interface ProviderConfig {
   models?: string[];
   /** USD per million tokens, for every model of this provider (unset: cost unknown). */
   price?: { input: number; output: number; cache_read?: number };
-  /** Send reasoning_effort (only models that accept it, e.g. OpenAI reasoning models). */
-  reasoning_effort?: boolean;
+  /**
+   * Send reasoning_effort (only models that accept it, e.g. OpenAI reasoning
+   * models). `true` sends low, medium or high; a list names the levels the
+   * model accepts.
+   */
+  reasoning_effort?: boolean | Effort[];
 }
 
 export const BUILTIN_PROVIDERS: Record<string, ProviderConfig> = {
@@ -159,8 +164,15 @@ export function toChatRequest(params: CreateParams, model: string, provider: Pro
 
 /** The reasoning_effort an OpenAI-compatible provider is sent, or null if it gets none. */
 export function providerEffort(provider: ProviderConfig, effort: string | null | undefined): string | null {
-  if (!provider.reasoning_effort || !effort) return null;
-  return effort === "low" || effort === "medium" ? effort : "high";
+  const setting = provider.reasoning_effort;
+  if (!setting || !effort) return null;
+  const accepted = setting === true ? (["low", "medium", "high"] as Effort[]) : Array.isArray(setting) ? setting : [];
+  const ranks = accepted.map((e) => EFFORTS.indexOf(e)).filter((r) => r >= 0).sort((a, b) => a - b);
+  if (ranks.length === 0) return null;
+  // The chosen level if accepted, else the highest accepted level below it, else the lowest accepted.
+  const want = EFFORTS.indexOf(effort as Effort);
+  const below = ranks.filter((r) => r <= want);
+  return EFFORTS[below.length ? below[below.length - 1] : ranks[0]];
 }
 
 // ---- response translation -----------------------------------------------

@@ -198,6 +198,10 @@ test("the meter shows the model and the effort it is sent", () => {
   assert.deepEqual([m.model, m.effort], ["claude-opus-5-5", "xhigh"]);
   assert.equal(meter({ model: "ollama/qwen3-coder", reasoning_effort: "high" }).effort, null);
   assert.equal(meter({ model: "openai/o9", reasoning_effort: "max", providers: { openai: { reasoning_effort: true } } }).effort, "high");
+  assert.equal(meter({ model: "llama/q", reasoning_effort: "max", providers: { llama: { base_url: "http://x", reasoning_effort: ["low", "high", "xhigh"] } } }).effort, "xhigh");
+  assert.equal(meter({ model: "llama/q", reasoning_effort: "medium", providers: { llama: { base_url: "http://x", reasoning_effort: ["low", "high", "xhigh"] } } }).effort, "low");
+  assert.equal(meter({ model: "llama/q", reasoning_effort: "low", providers: { llama: { base_url: "http://x", reasoning_effort: ["high"] } } }).effort, "high");
+  assert.equal(meter({ model: "llama/q", reasoning_effort: "high", providers: { llama: { base_url: "http://x", reasoning_effort: [] } } }).effort, null);
   assert.match(meterText(meter({ model: "ollama/qwen3-coder" })), /model ollama\/qwen3-coder · effort n\/a ·/);
 });
 
