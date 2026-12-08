@@ -1,4 +1,4 @@
-import type { MessageParam } from "../agent.js";
+import { IMAGE_LABEL, type MessageParam } from "../agent.js";
 
 export interface ToolCall {
   id: string;
@@ -46,6 +46,11 @@ export function transcriptToItems(messages: MessageParam[]): Item[] {
     for (const b of blocks) {
       if (b.type === "text") {
         if (HARNESS_TEXT.test(b.text)) continue;
+        if (m.role === "user" && b.text.startsWith(IMAGE_LABEL)) {
+          flush();
+          items.push({ kind: "notice", level: "info", text: `attached image ${b.text.slice(IMAGE_LABEL.length).replace(/\]$/, "").trim()}` });
+          continue;
+        }
         flush();
         items.push(m.role === "user" ? { kind: "user", text: b.text } : { kind: "assistant", text: b.text });
       } else if (b.type === "tool_use" && m.role === "assistant") {

@@ -8,6 +8,7 @@ import { spawnSync } from "node:child_process";
 import { Box, Static, Text, useApp, useInput, usePaste, useWindowSize, type Key } from "ink";
 import { Agent, formatDuration, formatTokens, type AgentEvent, type Extensions, type Meter, type ModelClient } from "../agent.js";
 import { runBash } from "../bash.js";
+import { formatBytes } from "../images.js";
 import { EFFORTS, type Config, type Effort } from "../config.js";
 import { costOf, MODELS } from "../pricing.js";
 import { allProviders, providerModels, splitModel } from "../providers.js";
@@ -282,6 +283,9 @@ export function App({ initial, resumed, makeClient, ext = {}, onSwitch }: AppPro
         case "notice":
           flushGroup();
           notice(e.text, e.level);
+          break;
+        case "image":
+          notice(`attached image ${e.path} (${formatBytes(e.bytes)})`);
           break;
         case "turn_end": {
           setMcpWait(false);
@@ -600,7 +604,7 @@ export function App({ initial, resumed, makeClient, ext = {}, onSwitch }: AppPro
           if (skill) {
             if (!agent.meta.title) agent.meta.title = line.slice(0, 60);
             push({ kind: "user", text: line, queued: agent.running });
-            agent.send(skillInvocation(skill, arg));
+            agent.send(skillInvocation(skill, arg), arg);
             setQueued([...agent.queued]);
             return;
           }

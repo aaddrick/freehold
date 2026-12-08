@@ -13,6 +13,7 @@ import { type Budget, childCost, childEnv, exhausted, reportToParent } from "./s
 import { Hooks, type HookOutcome, type HookPayload } from "./hooks.js";
 import type { McpManager } from "./mcp.js";
 import type { HookEvent } from "./config.js";
+import { findImages, formatBytes } from "./images.js";
 import { environmentContext, saveMeta, sessionPaths, type SessionMeta } from "./session.js";
 
 type B = Anthropic.Beta.Messages.BetaMessage;
@@ -113,6 +114,8 @@ export type AgentEvent =
   | { type: "meter"; meter: Meter }
   | { type: "retry"; attempt: number; error: string }
   | { type: "notice"; level: "info" | "warn" | "error"; text: string }
+  /** An image named in the user's prompt was attached to it. */
+  | { type: "image"; path: string; bytes: number }
   /** The first model call is waiting for MCP servers that are still starting. */
   | { type: "mcp_wait"; servers: string[] }
   | { type: "turn_end"; reason: "done" | "aborted" | "error" | "refusal" | "limit" | "blocked"; error?: string };
@@ -126,6 +129,9 @@ export interface Extensions {
   /** What was started and why (definition + flags), for /status. */
   plan?: ExtensionPlan;
 }
+
+/** Starts the text block that names an attached image, just before the image. */
+export const IMAGE_LABEL = "[image:";
 
 /** A Stop hook may send the model back to work this many times per turn. */
 const MAX_STOP_CONTINUES = 8;
@@ -227,7 +233,8 @@ export class Agent {
   messages: MessageParam[] = [];
   private lastWritten = "";
   private listeners = new Set<(e: AgentEvent) => void>();
-  private queue: string[] = [];
+  /** Messages waiting for the next step: the text as sent, and the content it becomes. */
+  private queue: { text: string; content: ContentParam[] }[] = [];
   private abort: AbortController | null = null;
   private turnStart = 0;
   usage = { input: 0, cached: 0, output: 0, cost: 0, costKnown: true, context: 0 };
@@ -341,11 +348,12 @@ export class Agent {
     }
   }
 
-  private userText(text: string, extra: string[] = []): ContentParam[] {
+  /** The user's message: the environment first in a new session, then `extra` context, then `body`. */
+  private userContent(body: ContentParam[], extra: string[] = []): ContentParam[] {
     const blocks: ContentParam[] = [];
     if (this.messages.length === 0) blocks.push({ type: "text", text: environmentContext(this.meta.cwd, { agents: this.canSpawn }) });
     for (const e of extra) blocks.push({ type: "text", text: e });
-    blocks.push({ type: "text", text });
+    blocks.push(...body);
     return blocks;
   }
 
@@ -368,31 +376,47 @@ export class Agent {
   /** Context the user shares with `!cmd` while idle or working. */
   shareContext(text: string): void {
     if (this.running) {
-      this.queue.push(text);
+      this.queue.push({ text, content: [{ type: "text", text }] });
     } else {
-      this.pushUser(this.userText(text));
+      this.pushUser(this.userContent([{ type: "text", text }]));
       this.save();
     }
   }
 
   // ---- control ----------------------------------------------------------
 
-  /** Send now, or queue for the next step when a turn is running. */
-  send(text: string): void {
+  /**
+   * Send now, or queue for the next step when a turn is running. Images named
+   * in `attachFrom` (what the user typed; the text itself by default) go with it.
+   */
+  send(text: string, attachFrom: string = text): void {
     if (this.running) {
-      this.queue.push(text);
+      this.queue.push({ text, content: [...this.attach(attachFrom), { type: "text", text }] });
       return;
     }
-    void this.runTurn(text);
+    void this.runTurn(text, { attachFrom });
   }
 
   /** Take back the most recent queued message (Up on empty input). */
   unqueue(): string | null {
-    return this.queue.pop() ?? null;
+    return this.queue.pop()?.text ?? null;
   }
 
   get queued(): readonly string[] {
-    return this.queue;
+    return this.queue.map((q) => q.text);
+  }
+
+  /** Image blocks for the images named in `text`, each labeled with its path; tells the user what was attached or skipped. */
+  private attach(text: string): ContentParam[] {
+    const { images, skipped } = findImages(text, this.meta.cwd);
+    for (const s of skipped) this.emit({ type: "notice", level: "warn", text: `image ${s.shown} not sent: it ${s.why}` });
+    const blocks: ContentParam[] = [];
+    for (const img of images) {
+      this.emit({ type: "image", path: img.shown, bytes: img.bytes });
+      blocks.push({ type: "text", text: `${IMAGE_LABEL} ${img.file} (${formatBytes(img.bytes)})]` });
+      blocks.push({ type: "image", source: { type: "base64", media_type: img.mediaType, data: img.data } });
+    }
+    return blocks;
   }
 
   stop(): void {
@@ -563,7 +587,11 @@ export class Agent {
 
   // ---- the loop ---------------------------------------------------------
 
-  async runTurn(text: string): Promise<AgentEvent & { type: "turn_end" }> {
+  /**
+   * Run a turn for `text`. Images named in `attachFrom` (the text by default)
+   * are attached, unless `content` gives the message ready-made.
+   */
+  async runTurn(text: string, opts: { attachFrom?: string; content?: ContentParam[] } = {}): Promise<AgentEvent & { type: "turn_end" }> {
     this.running = true;
     this.turnStart = Date.now();
     this.abort = new AbortController();
@@ -589,7 +617,8 @@ export class Agent {
       }
       if (submit?.context) extra.push(`<hook event="UserPromptSubmit">\n${submit.context}\n</hook>`);
       extra.push(...this.takeJobNotes());
-      this.pushUser(this.userText(text, extra));
+      const body = opts.content ?? [...this.attach(opts.attachFrom ?? text), { type: "text" as const, text }];
+      this.pushUser(this.userContent(body, extra));
       this.save();
 
       for (let step = 0; ; step++) {
@@ -632,7 +661,7 @@ export class Agent {
           this.emit({ type: "meter", meter: this.meter() });
           const pending = this.queue.splice(0);
           if (pending.length > 0 && !signal.aborted) {
-            this.pushUser([...this.takeJobNotes(), ...pending].map((t) => ({ type: "text" as const, text: t })));
+            this.pushUser([...this.takeJobNotes().map((t) => ({ type: "text" as const, text: t })), ...pending.flatMap((p) => p.content)]);
             this.save();
             continue;
           }
@@ -687,7 +716,7 @@ export class Agent {
         }
         if (editNote) tail.push({ type: "text", text: editNote });
         for (const n of this.takeJobNotes()) tail.push({ type: "text", text: n });
-        for (const q of this.queue.splice(0)) tail.push({ type: "text", text: q });
+        for (const q of this.queue.splice(0)) tail.push(...q.content);
         const meter = this.meter();
         tail.push({ type: "text", text: meterText(meter) });
         this.pushUser(tail);
@@ -715,7 +744,9 @@ export class Agent {
     this.emit(end);
     // A message queued after the final step starts the next turn.
     const next = this.queue.splice(0);
-    if (next.length > 0 && end.reason === "done") void this.runTurn(next.join("\n\n"));
+    if (next.length > 0 && end.reason === "done") {
+      void this.runTurn(next.map((q) => q.text).join("\n\n"), { content: next.flatMap((q) => q.content) });
+    }
     return end;
   }
 
