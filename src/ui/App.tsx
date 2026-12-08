@@ -20,6 +20,7 @@ import { formatJobs, jobStatus, jobsBadge } from "../jobs.js";
 import { mcpProgress, mcpSummary, statusLine as mcpStatusLine } from "./startup.js";
 import { McpManager } from "../mcp.js";
 import * as E from "./editor.js";
+import { COMMANDS, completingWord, complete, fill, LISTED, type Completion } from "./complete.js";
 import { History } from "./history.js";
 import { ItemView, ToolGroup } from "./ItemView.js";
 import { lastLines, transcriptToItems, type Item, type ToolCall } from "./items.js";
@@ -98,6 +99,18 @@ function copyToClipboard(text: string): boolean {
   return false;
 }
 
+/**
+ * What the input is completing to: the built-in commands, plus the skills that
+ * would run as `/<name>` here. The disk is read only while the input is a slash
+ * command, which is when the list is shown.
+ */
+export function completions(text: string, cursor: number, cwd: string, root: string | null): { word: string | null; options: Completion[] } {
+  const word = completingWord(text, cursor);
+  if (word === null) return { word: null, options: [] };
+  const skills: Completion[] = discoverSkills(cwd, root).map((k) => ({ name: k.name, hint: k.description, skill: true }));
+  return { word, options: complete(word, [...COMMANDS, ...skills]) };
+}
+
 export interface AppProps {
   initial: Agent;
   resumed: boolean;
@@ -138,6 +151,14 @@ export function App({ initial, resumed, makeClient, ext = {}, onSwitch }: AppPro
   const [overlay, setOverlay] = useState<string | null>(null);
   const [picker, setPicker] = useState<PickerProps<any> | null>(null);
   const [search, setSearch] = useState<{ query: string; index: number } | null>(null);
+  /** The repo root, for finding skills: it shells out to git, so only once per folder. */
+  const [root, setRoot] = useState<string | null>(() => gitRoot(agent.meta.cwd));
+  /**
+   * The Tab cycle: the word as it was typed, the input as it was before the
+   * last Tab, and the match that Tab filled in. Tab steps on to the next match
+   * of the same word.
+   */
+  const completion = useRef<{ typed: string; text: string; cursor: number; index: number } | null>(null);
   const [queued, setQueued] = useState<readonly string[]>([]);
   const [frame, setFrame] = useState(0);
   const [hint, setHint] = useState<string | null>(null);
@@ -325,6 +346,7 @@ export function App({ initial, resumed, makeClient, ext = {}, onSwitch }: AppPro
       const killed = agent.killJobs();
       process.stdout.write("\x1b[2J\x1b[H");
       setAgent(next);
+      setRoot(gitRoot(next.meta.cwd));
       onSwitch?.(next);
       setJobsRunning(0);
       const note: Item[] = killed.length ? [{ kind: "notice", level: "warn", text: `killed ${killed.length} background job${killed.length === 1 ? "" : "s"} of the previous session` }] : [];
@@ -616,6 +638,35 @@ export function App({ initial, resumed, makeClient, ext = {}, onSwitch }: AppPro
     [agent, items, push, notice, pickModel, openInEditor, switchAgent, makeClient, exit, ext],
   );
 
+  /**
+   * Tab: fill the input with the match the list points at, stepping on to the
+   * next one on each further Tab. False when there's nothing to complete to and
+   * Tab should insert a space, as it always did. Not memoised: it reads this
+   * render's folder and repo root.
+   */
+  const completeWord = (): boolean => {
+    const state = edRef.current;
+    const pick = completion.current;
+    // A Tab straight after the last one keeps completing the word as it was
+    // typed, so the matches stay the ones that word brought up rather than the
+    // ones its own completion matches. Typing a character, moving the cursor or
+    // sending the line ends the cycle.
+    const cycle = pick !== null && state.text.startsWith(pick.text) && state.cursor >= pick.cursor;
+    // While cycling, the matches are the ones the word as typed brought up, not
+    // the ones its own completion happens to match.
+    const typed = cycle ? pick!.typed : completingWord(state.text, state.cursor);
+    if (typed === null) return false;
+    const { options } = completions(cycle ? pick!.text : state.text, cycle ? pick!.cursor : state.cursor, agent.meta.cwd, root);
+    const hits = complete(typed, options);
+    if (hits.length === 0) return false;
+    const at = cycle ? (pick!.index + 1) % hits.length : 0;
+    const next = fill(state.text, state.cursor, typed, hits[at]!);
+    if (!next) return false;
+    completion.current = { typed, text: state.text, cursor: state.cursor, index: at };
+    setEd(next);
+    return true;
+  };
+
   const submit = useCallback(async () => {
     const typed = edRef.current.text;
     const text = typed.trim();
@@ -792,7 +843,8 @@ export function App({ initial, resumed, makeClient, ext = {}, onSwitch }: AppPro
     if (key.meta && input === "f") return setEd(E.wordRight);
     // Most terminals send DEL (0x7f) for Backspace, which Ink reports as delete.
     if (key.backspace || key.delete) return setEd(E.backspace);
-    if (key.tab) return setEd((s) => E.insert(s, "  "));
+    // Tab completes a slash command; anywhere else it's two spaces, as before.
+    if (key.tab) return completeWord() ? undefined : setEd((s) => E.insert(s, "  "));
     if (input && !key.ctrl && !key.meta) {
       setHint(null);
       // Several keys can arrive in one read (a busy TUI, a fast typist, a
@@ -850,6 +902,13 @@ export function App({ initial, resumed, makeClient, ext = {}, onSwitch }: AppPro
   const liveOutput = tool ? `$ ${tool.command}\n${tool.output}` : lastOutput;
   const width = Math.max(20, (columns ?? 80) - 2);
   const prompt = renderEditor(ed, search ? null : ed.cursor);
+  // The commands and skills that match what's typed, listed under the input.
+  const completing = search || picker ? null : completions(ed.text, ed.cursor, agent.meta.cwd, root);
+  const matches = completing?.options ?? [];
+  // The list starts at the match Tab would fill in, so it stays on screen as
+  // Tab steps through them.
+  const at = completing && completion.current ? Math.min(completion.current.index, Math.max(0, matches.length - 1)) : 0;
+  const listed = matches.slice(at, at + LISTED);
   const m = meter;
   const ctxPct = m.contextTokens ? ` (${((m.contextTokens / 1_000_000) * 100).toFixed(1)}%)` : "";
 
@@ -906,6 +965,19 @@ export function App({ initial, resumed, makeClient, ext = {}, onSwitch }: AppPro
           )}
         </Box>
       )}
+      {listed.length > 0 ? (
+        <Box flexDirection="column" paddingLeft={2}>
+          {listed.map((c, i) => (
+            <Text key={c.name}>
+              <Text color={i === 0 ? "cyan" : undefined}>{i === 0 ? "❯ " : "  "}</Text>
+              {`/${c.name}`}
+              {c.skill ? <Text color="magenta">{" skill"}</Text> : null}
+              {c.hint ? <Text dimColor>{`  ${c.hint}`}</Text> : null}
+            </Text>
+          ))}
+          {matches.length - at - listed.length > 0 ? <Text dimColor>{`  ${matches.length - at - listed.length} more · Tab to fill in, /help for the rest`}</Text> : null}
+        </Box>
+      ) : null}
       <Box justifyContent="space-between" width={width}>
         <Text dimColor>
           {`${m.model} · ${m.effort ?? "effort n/a"} · ctx ${formatTokens(m.contextTokens)}${ctxPct} · ${m.costUsd === null ? "cost ?" : `$${m.costUsd.toFixed(3)}`}${jobsRunning ? ` · ${jobsBadge(jobsRunning)}` : ""}`}

@@ -26,6 +26,11 @@ The input edits like a shell: `Ctrl-A`/`Ctrl-E` start and end of line,
 right, `Ctrl-U`/`Ctrl-K` delete to the start or end of the line, and
 `Ctrl-W`/`Alt-Backspace` delete a word.
 
+While the input starts with `/`, the commands and skills that match what's
+typed are listed under it and narrow with each character; skills are marked as
+such. `Tab` fills in the match, and further `Tab`s step through the others.
+`Enter` sends what's typed, so completing never runs anything on its own.
+
 `!cmd` runs a command and shares its output with the model; `!!cmd` runs it
 without sharing. Slash commands: `/model [id]` (including `NAME/model`),
 `/effort [level]`, `/thinking`, `/context` (opens the transcript in the same editor),
