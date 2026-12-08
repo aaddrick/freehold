@@ -16,6 +16,11 @@ running or last command. `Ctrl-G` edits the input in `$VISUAL` or `$EDITOR`.
 while the model is working; with text typed it deletes a character). `?` on an
 empty input lists all of this.
 
+To show the model an image, name the file in your message, or drag it into the
+terminal. A PNG, JPEG, GIF or WebP file that exists is sent with the message,
+and a line under it says which images were attached. See
+[Images](running.md#images).
+
 The input edits like a shell: `Ctrl-A`/`Ctrl-E` start and end of line,
 `Ctrl-F` right, `Alt-B`/`Alt-F` or `Ctrl`/`Alt` with `←`/`→` a word left or
 right, `Ctrl-U`/`Ctrl-K` delete to the start or end of the line, and

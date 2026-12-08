@@ -5,6 +5,7 @@ import { parseArgs } from "node:util";
 import { render } from "ink";
 import { Agent, formatDuration, meterText, sdkClient, type AgentEvent, type Extensions } from "./agent.js";
 import { Hooks } from "./hooks.js";
+import { formatBytes } from "./images.js";
 import { McpManager } from "./mcp.js";
 import { StartupProgress } from "./ui/startup.js";
 import { colorless, noColor } from "./ui/color.js";
@@ -345,6 +346,9 @@ async function runHeadless(agent: Agent, task: string, json: boolean, quiet = fa
         break;
       case "notice":
         err(`${e.level === "error" ? "✗" : "!"} ${e.text}`);
+        break;
+      case "image":
+        err(`● attached image ${e.path} (${formatBytes(e.bytes)})`);
         break;
     }
     if (e.type === "text_done") finalText = e.text;

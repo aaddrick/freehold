@@ -71,3 +71,17 @@ Set `NO_COLOR` to any non-empty value (see [no-color.org](https://no-color.org))
 and the TUI draws no color: the banner shows plain `freehold`, and color is
 dropped from everything else, including command output. Bold, dim and the
 inverse cursor stay. An empty `NO_COLOR` keeps color.
+
+## Images
+
+Name an image file in a prompt and it is sent to the model with the text, in
+the TUI, headless (`freehold -p "what's wrong in shot.png"`, or a task from
+stdin) and with other providers. Names ending in `.png`, `.jpg`, `.jpeg`,
+`.gif` or `.webp` are looked for, and the file's contents must be a PNG, JPEG,
+GIF or WebP image of up to 3.75 MB (the API's 5 MB once encoded). The path
+can be absolute, relative to the working folder, start with `~`, or be quoted
+or backslash-escaped the way terminals paste a dragged-in file. Each attached
+image shows as `attached image NAME` in the TUI and on stderr. A file that
+doesn't exist stays plain text, so "save it as logo.png" sends nothing extra.
+A file too large or not really an image is left out with a warning, and the
+message still goes. Output shared with `!cmd` never attaches images.
