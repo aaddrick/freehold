@@ -35,7 +35,7 @@ Fields you set replace the built-in ones; the rest are kept.
   "providers": {
     "ollama": { "base_url": "http://gpu-box:11434/v1", "models": ["qwen3-coder", "gpt-oss:20b"] },
     "openai": { "reasoning_effort": true, "price": { "input": 1.25, "output": 10, "cache_read": 0.125 } },
-    "llama": { "base_url": "http://localhost:8080/v1", "price": { "input": 0, "output": 0 } },
+    "llama": { "base_url": "http://localhost:8080/v1", "reasoning_effort": ["low", "high", "xhigh"], "price": { "input": 0, "output": 0 } },
     "openrouter": { "base_url": "https://openrouter.ai/api/v1", "api_key_env": "OPENROUTER_API_KEY" }
   }
 }
@@ -51,9 +51,13 @@ Fields you set replace the built-in ones; the rest are kept.
 - `price`: USD per million tokens (`input`, `output`, optional `cache_read`)
   for every model of the provider. Without it, cost shows as unknown and
   those calls count as $0 toward `max_cost_usd`.
-- `reasoning_effort`: send `reasoning_effort` (`low`, `medium`, or `high` for
-  `high` and above). Off by default because models without reasoning reject it.
-  The meter shows the effort actually sent, or `effort n/a` when it's off.
+- `reasoning_effort`: send `reasoning_effort`. `true` sends `low`, `medium`, or
+  `high` for `high` and above. A list such as `["low", "high", "xhigh"]` names
+  the levels the model accepts: a chosen level on the list is sent as is, and
+  any other becomes the highest listed level below it (or the lowest listed
+  level if none is below). Off by default because models without reasoning
+  reject it. The meter shows the effort actually sent, or `effort n/a` when
+  it's off.
 
 ## What differs from Anthropic models
 
