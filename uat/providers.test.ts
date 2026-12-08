@@ -339,6 +339,37 @@ test("provider-config: reasoning_effort true sends the effort (high for high and
   }
 });
 
+test("provider-config: a reasoning_effort list sends listed levels as is and maps the rest onto the list", { timeout: 60_000 }, async () => {
+  const cases: [string | null, string][] = [["low", "low"], ["medium", "low"], ["high", "high"], ["xhigh", "xhigh"], ["max", "xhigh"], [null, "high"]];
+  for (const [given, sent] of cases) {
+    const oa = await fakeOpenAI(oneCommand("echo hi"));
+    const w = new World();
+    w.configure({ providers: { qwen: { base_url: oa.url, reasoning_effort: ["xhigh", "low", "high"] } } });
+    try {
+      const r = await w.run(["-p", "hello", "-m", "qwen/m", ...(given ? ["-e", given] : [])]);
+      assert.equal(r.code, 0, r.stderr);
+      assert.equal(oa.requests[0].reasoning_effort, sent, `effort ${given ?? "(default)"}`);
+      assert.match(meterIn(oa.requests[1]), new RegExp(`· effort ${sent} ·`), `meter for effort ${given ?? "(default)"}`);
+    } finally {
+      await oa.close();
+    }
+  }
+});
+
+test("provider-config: a level below everything on the reasoning_effort list is sent as the lowest listed level", { timeout: 60_000 }, async () => {
+  const oa = await fakeOpenAI(oneCommand("echo hi"));
+  const w = new World();
+  w.configure({ providers: { deep: { base_url: oa.url, reasoning_effort: ["high", "max"] } } });
+  try {
+    const r = await w.run(["-p", "hello", "-m", "deep/m", "-e", "low"]);
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(oa.requests[0].reasoning_effort, "high");
+    assert.match(meterIn(oa.requests[1]), /· effort high ·/);
+  } finally {
+    await oa.close();
+  }
+});
+
 test("provider-config: without reasoning_effort none is sent and the meter says effort n/a", { timeout: 60_000 }, async () => {
   const oa = await fakeOpenAI(oneCommand("echo hi"));
   const w = new World();
