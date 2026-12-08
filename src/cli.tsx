@@ -348,7 +348,7 @@ async function runHeadless(agent: Agent, task: string, json: boolean, quiet = fa
         err(`${e.level === "error" ? "✗" : "!"} ${e.text}`);
         break;
       case "image":
-        err(`● attached image ${e.path} (${formatBytes(e.bytes)})`);
+        err(e.by === "model" ? `  ↳ looked at image ${e.path} (${formatBytes(e.bytes)})` : `● attached image ${e.path} (${formatBytes(e.bytes)})`);
         break;
     }
     if (e.type === "text_done") finalText = e.text;

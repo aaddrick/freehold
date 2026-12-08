@@ -13,7 +13,8 @@ import { type Budget, childCost, childEnv, exhausted, reportToParent } from "./s
 import { Hooks, type HookOutcome, type HookPayload } from "./hooks.js";
 import type { McpManager } from "./mcp.js";
 import type { HookEvent } from "./config.js";
-import { findImages, formatBytes } from "./images.js";
+import os from "node:os";
+import { admit, findImages, formatBytes, imageLoad, listedImages, type FoundImage, type SkippedImage } from "./images.js";
 import { environmentContext, saveMeta, sessionPaths, type SessionMeta } from "./session.js";
 
 type B = Anthropic.Beta.Messages.BetaMessage;
@@ -25,6 +26,7 @@ export interface MessageParam {
 }
 type ContentParam = Anthropic.Beta.Messages.BetaContentBlockParam;
 type ToolResult = Anthropic.Beta.Messages.BetaToolResultBlockParam;
+type ToolResultContent = Exclude<ToolResult["content"], string | undefined>[number];
 type CreateParams = Anthropic.Beta.Messages.MessageCreateParamsNonStreaming;
 type StreamEvent = Anthropic.Beta.Messages.BetaRawMessageStreamEvent;
 
@@ -114,8 +116,8 @@ export type AgentEvent =
   | { type: "meter"; meter: Meter }
   | { type: "retry"; attempt: number; error: string }
   | { type: "notice"; level: "info" | "warn" | "error"; text: string }
-  /** An image named in the user's prompt was attached to it. */
-  | { type: "image"; path: string; bytes: number }
+  /** An image went to the model: named in the user's prompt, or looked at by the model through $FREEHOLD_VIEW. */
+  | { type: "image"; path: string; bytes: number; by: "user" | "model" }
   /** The first model call is waiting for MCP servers that are still starting. */
   | { type: "mcp_wait"; servers: string[] }
   | { type: "turn_end"; reason: "done" | "aborted" | "error" | "refusal" | "limit" | "blocked"; error?: string };
@@ -408,15 +410,41 @@ export class Agent {
 
   /** Image blocks for the images named in `text`, each labeled with its path; tells the user what was attached or skipped. */
   private attach(text: string): ContentParam[] {
-    const { images, skipped } = findImages(text, this.meta.cwd);
-    for (const s of skipped) this.emit({ type: "notice", level: "warn", text: `image ${s.shown} not sent: it ${s.why}` });
+    const found = findImages(text, this.meta.cwd);
+    const { images, refused } = admit(found.images, this.imageLoad());
+    for (const s of [...found.skipped, ...refused]) this.emit({ type: "notice", level: "warn", text: `image ${s.shown} not sent: it ${s.why}` });
+    return this.imageBlocks(images, "user");
+  }
+
+  /** Images in the context and in queued messages, which count toward what one request can carry. */
+  private imageLoad(): { count: number; data: number } {
+    return imageLoad([...this.messages.flatMap(contentOf), ...this.queue.flatMap((q) => q.content)]);
+  }
+
+  /** Each image as a text block naming its path, then the image; tells the user. */
+  private imageBlocks(images: FoundImage[], by: "user" | "model"): ContentParam[] {
     const blocks: ContentParam[] = [];
     for (const img of images) {
-      this.emit({ type: "image", path: img.shown, bytes: img.bytes });
+      this.emit({ type: "image", path: img.shown, bytes: img.bytes, by });
       blocks.push({ type: "text", text: `${IMAGE_LABEL} ${img.file} (${formatBytes(img.bytes)})]` });
       blocks.push({ type: "image", source: { type: "base64", media_type: img.mediaType, data: img.data } });
     }
     return blocks;
+  }
+
+  /** The images a command listed in its $FREEHOLD_VIEW file, as tool result content; removes the file. */
+  private viewed(file: string): ContentParam[] {
+    let list = "";
+    try {
+      list = fs.readFileSync(file, "utf8");
+      fs.rmSync(file, { force: true });
+    } catch {
+      return [];
+    }
+    const found = listedImages(list, this.meta.cwd);
+    const { images, refused } = admit(found.images, this.imageLoad());
+    const why = (s: SkippedImage): ContentParam => ({ type: "text", text: `[image ${s.shown} not shown: it ${s.why}]` });
+    return [...this.imageBlocks(images, "model"), ...[...found.skipped, ...refused].map(why)];
   }
 
   stop(): void {
@@ -523,7 +551,8 @@ export class Agent {
   commandEnv(): Record<string, string> {
     const max = this.config.max_cost_usd;
     const own = max === null ? [] : [{ session: this.meta.id, limitUsd: max }];
-    return childEnv(this.meta.id, this.depth, [...this.ancestorBudgets, ...own]);
+    // $FREEHOLD_VIEW is only for the model's foreground commands; don't pass on a parent session's.
+    return { ...childEnv(this.meta.id, this.depth, [...this.ancestorBudgets, ...own]), FREEHOLD_VIEW: "" };
   }
 
   /** Why the next model call must not happen, if a budget is used up. */
@@ -891,13 +920,14 @@ export class Agent {
     }
     const fg: NonNullable<typeof this.foreground> = { detach: () => null, command, description };
     this.foreground = fg;
+    const viewFile = path.join(os.tmpdir(), `freehold-view-${process.pid}-${id.replace(/[^\w-]/g, "_")}`);
     let result: BashResult;
     try {
       result = await runBash(command, {
         cwd: this.meta.cwd,
         timeoutS: timeout_s ?? this.config.bash_timeout_s,
         signal,
-        env: this.commandEnv(),
+        env: { ...this.commandEnv(), FREEHOLD_VIEW: viewFile },
         onOutput: (chunk) => this.emit({ type: "tool_output", id, chunk }),
         onStart: (detach) => (fg.detach = detach),
       });
@@ -907,14 +937,16 @@ export class Agent {
     if (result.backgrounded && fg.job) return this.backgroundResult(id, description, command, fg.job, result.durationMs);
     this.lastBash = result;
     this.emit({ type: "tool_end", id, description, command, result });
+    const images = this.viewed(viewFile);
     let status = `exit code ${result.exitCode}`;
     if (result.timedOut) status = `killed after ${timeout_s ?? this.config.bash_timeout_s}s timeout`;
     if (result.aborted) status = "interrupted by the user";
     const body = truncateOutput(result.output, this.config.tool_output_max_chars);
+    const text = `${body}${body.endsWith("\n") || !body ? "" : "\n"}[${status}, ${formatDuration(result.durationMs)}]`;
     return {
       type: "tool_result",
       tool_use_id: id,
-      content: `${body}${body.endsWith("\n") || !body ? "" : "\n"}[${status}, ${formatDuration(result.durationMs)}]`,
+      content: images.length ? [{ type: "text", text }, ...(images as ToolResultContent[])] : text,
       is_error: result.exitCode !== 0 || result.timedOut || result.aborted,
     };
   }

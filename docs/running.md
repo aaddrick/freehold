@@ -85,3 +85,17 @@ image shows as `attached image NAME` in the TUI and on stderr. A file that
 doesn't exist stays plain text, so "save it as logo.png" sends nothing extra.
 A file too large or not really an image is left out with a warning, and the
 message still goes. Output shared with `!cmd` never attaches images.
+
+The model can look at images too, ones it found or made, without you naming
+them. Each command it runs in the foreground has `$FREEHOLD_VIEW`, the name of a
+file. Image paths the command writes there, one per line, come back as images
+with the command's result (`screencapture -x shot.png && echo shot.png >>
+"$FREEHOLD_VIEW"`). The same types and size limit apply. A missing or unusable
+file comes back to the model as a line saying why. The TUI and headless stderr
+show `looked at image NAME`, and the system prompt tells the model how this
+works. Background jobs don't get `$FREEHOLD_VIEW`.
+
+Images stay in the transcript, and one request can carry at most 100 images
+and 24 MB of them. Once the context is that full, a new image from you or the
+model is refused with a reason and the message still goes. The model can make
+room by removing old images from its transcript.
