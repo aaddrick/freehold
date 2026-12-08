@@ -702,6 +702,9 @@ export function App({ initial, resumed, makeClient, ext = {}, onSwitch }: AppPro
 
   const onKey = (input: string, key: Key) => {
     const ed = edRef.current;
+    // Any key but Tab ends the cycle Tab steps through the matches with: the
+    // next Tab completes the word afresh, and the list starts at its first.
+    if (!key.tab) completion.current = null;
     // History search mode (Ctrl-R).
     if (search) {
       if (key.escape || (key.ctrl && input === "g") || (key.ctrl && input === "c")) return setSearch(null);

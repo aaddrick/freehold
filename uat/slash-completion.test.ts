@@ -122,6 +122,13 @@ test("slash-completion: Tab fills the match in and steps through the matches", o
     t.send("claude-sonnet-5-5");
     await t.waitFor("the argument after the space", () => typed(t) === "/model claude-sonnet-5-5");
     assert.ok(inputLine(t).includes("/model claude-sonnet-5-5"), `Tab left a space for the argument:\n${t.frame()}`);
+    // Typing ends the cycle: back to a shorter word, the list starts at its
+    // first match again rather than where the last Tab left it.
+    t.send("\x15");
+    await sleep(200);
+    t.send("/");
+    await t.waitFor("the whole list again", () => suggestions(t).length > 1);
+    assert.ok(suggestions(t).length > 1 && !suggestions(t)[0]!.startsWith("/context"), `the list starts at its first match:\n${suggestions(t).join("\n")}`);
     // A command with nothing left to complete adds spaces, as Tab always did.
     t.send("\x15");
     await sleep(200);
