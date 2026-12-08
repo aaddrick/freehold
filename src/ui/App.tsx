@@ -658,7 +658,9 @@ export function App({ initial, resumed, makeClient, ext = {}, onSwitch }: AppPro
     if (typed === null) return false;
     const { options } = completions(cycle ? pick!.text : state.text, cycle ? pick!.cursor : state.cursor, agent.meta.cwd, root);
     const hits = complete(typed, options);
-    if (hits.length === 0) return false;
+    // Nothing to complete to — no match, or the word is already a whole name:
+    // Tab is left to do what it always did.
+    if (hits.length === 0 || hits[0]!.name === typed) return false;
     const at = cycle ? (pick!.index + 1) % hits.length : 0;
     const next = fill(state.text, state.cursor, typed, hits[at]!);
     if (!next) return false;

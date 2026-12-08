@@ -115,10 +115,15 @@ test("slash-completion: Tab fills the match in and steps through the matches", o
     // doesn't show it, so type on and see where it lands.
     t.send("\x15");
     await sleep(200);
-    t.send("/model");
-    await t.waitFor("the command typed", () => typed(t) === "/model");
+    t.send("/mo");
+    // Wait for the list to be drawn before the Tab: a Tab that shares a read
+    // with other keys is text, and only a Tab of its own is the Tab key.
+    await t.waitFor("the matches", () => suggestions(t).some((l) => l.startsWith("/model")));
     t.send("\t");
-    await t.waitFor("the space after the command", () => typed(t) === "/model");
+    await t.waitFor("the Tab to fill it in", () => typed(t) === "/model");
+    // The space it left is at the end of the line, where a terminal doesn't show
+    // it, so type on and see where the argument lands.
+    await sleep(200);
     t.send("claude-sonnet-5-5");
     await t.waitFor("the argument after the space", () => typed(t) === "/model claude-sonnet-5-5");
     assert.ok(inputLine(t).includes("/model claude-sonnet-5-5"), `Tab left a space for the argument:\n${t.frame()}`);
@@ -129,11 +134,12 @@ test("slash-completion: Tab fills the match in and steps through the matches", o
     t.send("/");
     await t.waitFor("the whole list again", () => suggestions(t).length > 1);
     assert.ok(suggestions(t).length > 1 && !suggestions(t)[0]!.startsWith("/context"), `the list starts at its first match:\n${suggestions(t).join("\n")}`);
-    // A command with nothing left to complete adds spaces, as Tab always did.
+    // A word that's already a whole command has nothing to complete to, so Tab
+    // adds the spaces it always has.
     t.send("\x15");
     await sleep(200);
     t.send("/diff");
-    await t.waitFor("the complete command typed", () => typed(t) === "/diff");
+    await t.waitFor("the command typed", () => typed(t) === "/diff");
     t.send("\t");
     await t.waitFor("Tab to add spaces after a complete command", () => inputLine(t).includes("/diff  "));
     assert.equal(await t.quit(), 0);

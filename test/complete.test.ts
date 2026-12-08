@@ -26,6 +26,18 @@ test("complete: the names that start with the word, the exact match first", () =
   assert.equal(new Set(NAMES(complete("", COMMANDS))).size, COMMANDS.length);
 });
 
+test("a word that's already a whole command has nothing left to complete to", () => {
+  // Tab fills a word in only while more than the word is left to type: on a
+  // command typed in full, Tab is left to insert its spaces.
+  for (const name of ["diff", "help", "quit"]) {
+    const hit = complete(name, COMMANDS)[0]!;
+    assert.equal(hit.name, name, `/${name} matches itself`);
+    assert.equal(hit.name === name, true, "the whole word is the match, so there's nothing to fill in");
+  }
+  // A partial word still has something to complete to.
+  assert.ok(complete("dif", COMMANDS).some((c) => c.name === "diff"), "a prefix of a command still matches");
+});
+
 test("fill: the match replaces the word, and an argument-taking name gets a space", () => {
   const model = COMMANDS.find((c) => c.name === "model")!;
   const diff = COMMANDS.find((c) => c.name === "diff")!;
