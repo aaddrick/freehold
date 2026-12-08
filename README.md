@@ -14,7 +14,9 @@ meter**, and let it decide everything else.
   shown to you) and an optional `timeout_s` (default 120 s). Each command runs
   in its own process group, so Esc or a timeout kills the whole tree. Jobs the
   model detaches with `&` or `nohup` don't hold the turn open. Long commands
-  can run as [background jobs](docs/background-jobs.md).
+  can run as [background jobs](docs/background-jobs.md). A command can show the
+  model an image by writing its path to `$FREEHOLD_VIEW`, and images you name
+  in a message are sent with it (see [Images](docs/running.md#images)).
 - **Memory.** The model's whole context is
   `~/.freehold/sessions/<id>/transcript.json`, and the system prompt tells the
   model where it is. The model can prune or summarize it with the shell, and

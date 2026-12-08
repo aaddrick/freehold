@@ -95,29 +95,89 @@ export function formatBytes(n: number): string {
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+/** Read one image file; a file that can't be sent comes back as `skip` with the reason. */
+export function readImage(file: string, cwd: string): { image: FoundImage } | { skip: SkippedImage } {
+  const shown = shownPath(file, cwd);
+  let buf: Buffer;
+  try {
+    buf = fs.readFileSync(file);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return { skip: { shown, why: "was not found" } };
+    if (code === "EISDIR") return { skip: { shown, why: "is a folder" } };
+    return { skip: { shown, why: `can't be read (${code ?? (err as Error).message})` } };
+  }
+  const mediaType = sniff(buf);
+  if (!mediaType) return { skip: { shown, why: "is not a PNG, JPEG, GIF or WebP image" } };
+  if (buf.length > MAX_IMAGE_BYTES) {
+    return { skip: { shown, why: `is too large to send (${formatBytes(buf.length)}; images can be up to ${formatBytes(MAX_IMAGE_BYTES)})` } };
+  }
+  return { image: { file, shown, bytes: buf.length, mediaType, data: buf.toString("base64") } };
+}
+
 /** Read the images named in `text`. Those that can't be sent come back in `skipped` with the reason. */
 export function findImages(text: string, cwd: string): { images: FoundImage[]; skipped: SkippedImage[] } {
+  return readAll(imagePaths(text, cwd), cwd);
+}
+
+/** Read the image files listed one per line (as written to $FREEHOLD_VIEW). Relative paths are from `cwd`. */
+export function listedImages(list: string, cwd: string): { images: FoundImage[]; skipped: SkippedImage[] } {
+  const files: string[] = [];
+  for (let line of list.split("\n")) {
+    line = line.trim().replace(/^(["'])(.*)\1$/, "$2");
+    if (!line) continue;
+    if (line === "~" || line.startsWith("~/")) line = path.join(os.homedir(), line.slice(1));
+    const file = path.resolve(cwd, line);
+    if (!files.includes(file)) files.push(file);
+  }
+  return readAll(files, cwd);
+}
+
+function readAll(files: string[], cwd: string): { images: FoundImage[]; skipped: SkippedImage[] } {
   const images: FoundImage[] = [];
   const skipped: SkippedImage[] = [];
-  for (const file of imagePaths(text, cwd)) {
-    const shown = shownPath(file, cwd);
-    let buf: Buffer;
-    try {
-      buf = fs.readFileSync(file);
-    } catch (err) {
-      skipped.push({ shown, why: `can't be read (${(err as NodeJS.ErrnoException).code ?? (err as Error).message})` });
-      continue;
-    }
-    const mediaType = sniff(buf);
-    if (!mediaType) {
-      skipped.push({ shown, why: "is not a PNG, JPEG, GIF or WebP image" });
-      continue;
-    }
-    if (buf.length > MAX_IMAGE_BYTES) {
-      skipped.push({ shown, why: `is too large to send (${formatBytes(buf.length)}; images can be up to ${formatBytes(MAX_IMAGE_BYTES)})` });
-      continue;
-    }
-    images.push({ file, shown, bytes: buf.length, mediaType, data: buf.toString("base64") });
+  for (const file of files) {
+    const r = readImage(file, cwd);
+    if ("image" in r) images.push(r.image);
+    else skipped.push(r.skip);
   }
   return { images, skipped };
+}
+
+// What one request can carry: the Messages API takes up to 100 images and
+// 32 MB in all; images get 24 MB of it (base64) so the text still fits.
+export const MAX_CONTEXT_IMAGES = 100;
+export const MAX_CONTEXT_IMAGE_DATA = 24 * 1024 * 1024;
+
+/** How many images, and how much base64, `blocks` hold (tool results included). */
+export function imageLoad(blocks: unknown[]): { count: number; data: number } {
+  const load = { count: 0, data: 0 };
+  const walk = (b: any) => {
+    if (b?.type === "image") {
+      load.count++;
+      load.data += typeof b.source?.data === "string" ? b.source.data.length : 0;
+    } else if (b?.type === "tool_result" && Array.isArray(b.content)) {
+      b.content.forEach(walk);
+    }
+  };
+  blocks.forEach(walk);
+  return load;
+}
+
+/** Split `images` into those the context still has room for and those it doesn't. Updates `load`. */
+export function admit(images: FoundImage[], load: { count: number; data: number }): { images: FoundImage[]; refused: SkippedImage[] } {
+  const ok: FoundImage[] = [];
+  const refused: SkippedImage[] = [];
+  for (const img of images) {
+    if (load.count >= MAX_CONTEXT_IMAGES) {
+      refused.push({ shown: img.shown, why: `would be image ${load.count + 1} in the context, and one request can carry ${MAX_CONTEXT_IMAGES}` });
+    } else if (load.data + img.data.length > MAX_CONTEXT_IMAGE_DATA) {
+      refused.push({ shown: img.shown, why: `would put more than ${formatBytes(MAX_CONTEXT_IMAGE_DATA)} of images in the context, more than one request can carry` });
+    } else {
+      load.count++;
+      load.data += img.data.length;
+      ok.push(img);
+    }
+  }
+  return { images: ok, refused };
 }

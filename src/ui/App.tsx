@@ -285,7 +285,8 @@ export function App({ initial, resumed, makeClient, ext = {}, onSwitch }: AppPro
           notice(e.text, e.level);
           break;
         case "image":
-          notice(`attached image ${e.path} (${formatBytes(e.bytes)})`);
+          flushGroup();
+          notice(`${e.by === "model" ? "the model looked at image" : "attached image"} ${e.path} (${formatBytes(e.bytes)})`);
           break;
         case "turn_end": {
           setMcpWait(false);
