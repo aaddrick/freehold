@@ -221,6 +221,25 @@ export function repairTranscript(input: MessageParam[], keepTrailingToolUse = fa
   return out;
 }
 
+/**
+ * The Messages API rejects a tool result marked as an error unless it is all
+ * text, and a failed command can carry images. Such a result is sent without
+ * the flag and with a leading "[error]" line, so the model still gets both.
+ */
+export function apiMessages(messages: MessageParam[]): MessageParam[] {
+  const fix = (b: ContentParam): ContentParam => {
+    if (b.type !== "tool_result" || b.is_error !== true || !Array.isArray(b.content)) return b;
+    if (b.content.every((c) => c.type === "text")) return b;
+    const { is_error: _, ...rest } = b;
+    return { ...rest, content: [{ type: "text", text: "[error]" }, ...b.content] };
+  };
+  return messages.map((m) => {
+    if (typeof m.content === "string") return m;
+    const content = m.content.map(fix);
+    return content.some((b, i) => b !== (m.content as ContentParam[])[i]) ? { ...m, content } : m;
+  });
+}
+
 function stripThinking(messages: MessageParam[]): MessageParam[] {
   return messages
     .map((m) => ({
@@ -792,7 +811,7 @@ export class Agent {
         subagent: !!this.meta.parent,
       }),
       tools: [BASH_TOOL, ...(this.mcp?.tools() ?? [])],
-      messages: this.messages as Anthropic.Beta.Messages.BetaMessageParam[],
+      messages: apiMessages(this.messages) as Anthropic.Beta.Messages.BetaMessageParam[],
       thinking: { type: "adaptive", display: this.config.show_thinking ? "summarized" : "omitted" },
       output_config: { effort: this.config.reasoning_effort },
       cache_control: { type: "ephemeral" },
