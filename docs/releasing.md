@@ -64,6 +64,11 @@ The workflow publishes with npm trusted publishing: npm trusts this repo's
 `release.yml` workflow, so no npm token is stored anywhere, and each version
 on npm links back to the commit and run that built it.
 
+Before it publishes, the workflow asks npm whether it trusts the run. If it
+doesn't, the run fails there, with npm's answer and how to set up the trust on
+its summary and in the `::error` annotation. Without that check `npm publish`
+would carry on with no credentials and fail with a 404.
+
 Trusted publishing can only be set up for a package that already exists, so
 0.1.0 was published by hand with 2FA, and the Release workflow then tagged and
 announced it. If the trust is ever lost, set it up again on npmjs.com
