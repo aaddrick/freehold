@@ -1,0 +1,28 @@
+name: CI retry
+
+# GitHub sometimes cancels a CI job because no runner ever picked it up (macOS
+# runners are short at times). That isn't a test failing, so run those jobs
+# again instead of leaving the run red and holding back the release. Jobs that
+# ran and failed or timed out are left alone. See scripts/ci-retry.mjs.
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  contents: read
+  actions: write # re-run jobs
+
+jobs:
+  retry:
+    if: github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - run: node scripts/ci-retry.mjs "$RUN_ID"
+        env:
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}

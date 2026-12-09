@@ -14,6 +14,12 @@ A release is:
 No release happens on a day with no changes, or when CI on `main` failed or is
 still running. The next day's run picks it up.
 
+GitHub sometimes cancels a CI job because no runner ever picked it up. macOS
+runners are short at times. That isn't a failing test, so the CI retry
+workflow (`.github/workflows/ci-retry.yml`) runs those jobs again, up to three
+attempts in all, and a run that then passes can be released. A job that ran
+and failed or hit its timeout isn't retried: the run stays red.
+
 A day with changes that was held back doesn't pass quietly: the run fails, with
 the reason on its summary and in the `::error` annotation, so the Actions page
 shows it without anyone opening the run. A day with no changes passes.
