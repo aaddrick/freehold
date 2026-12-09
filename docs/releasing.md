@@ -14,6 +14,10 @@ A release is:
 No release happens on a day with no changes, or when CI on `main` failed or is
 still running. The next day's run picks it up.
 
+A day with changes that was held back doesn't pass quietly: the run fails, with
+the reason on its summary and in the `::error` annotation, so the Actions page
+shows it without anyone opening the run. A day with no changes passes.
+
 ## Versions
 
 The version comes from the issues the release closes, found through
