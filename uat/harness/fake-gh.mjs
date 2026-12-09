@@ -1,10 +1,15 @@
 #!/usr/bin/env node
-// A stand-in for the GitHub CLI, for the release tests. It answers from a JSON
-// file named by FAKE_GH:
+// A stand-in for the GitHub CLI, for the release and CI retry tests. It answers
+// from a JSON file named by FAKE_GH:
 //   { "runs": { "<sha>": [{ "status": "completed", "conclusion": "success" }] },
+//     "runViews": { "<run id>": { "attempt": 1, "status": "completed", "conclusion": "failure",
+//                                 "jobs": [{ "name": "...", "conclusion": "cancelled", "steps": [] }] } },
+//     "reruns": [{ "id": "<run id>", "failed": true }],
 //     "issues": { "5": { "title": "...", "labels": ["bug"], "comments": ["..."] } } }
-// and supports only what the release script asks for:
+// and supports only what those scripts ask for:
 //   gh run list --workflow W --commit SHA --json status,conclusion [--limit N]
+//   gh run view ID --json FIELDS
+//   gh run rerun ID [--failed]         (added to "reruns", so the test can see it)
 //   gh issue view N --json number,title,labels,state,comments
 //   gh issue comment N --body TEXT     (added to the file, so later calls see it)
 // Unknown commands exit 1.
@@ -21,6 +26,17 @@ const out = (v) => process.stdout.write(JSON.stringify(v) + "\n");
 
 if (args[0] === "run" && args[1] === "list") {
   out((data.runs ?? {})[opt("--commit")] ?? []);
+} else if (args[0] === "run" && args[1] === "view") {
+  const run = (data.runViews ?? {})[args[2]];
+  if (!run) {
+    process.stderr.write(`could not find any workflow run with ID ${args[2]}\n`);
+    process.exit(1);
+  }
+  out(run);
+} else if (args[0] === "run" && args[1] === "rerun") {
+  if (!(data.runViews ?? {})[args[2]]) process.exit(1);
+  (data.reruns ??= []).push({ id: args[2], failed: args.includes("--failed") });
+  fs.writeFileSync(file, JSON.stringify(data));
 } else if (args[0] === "issue" && args[1] === "view") {
   const n = args[2];
   const issue = (data.issues ?? {})[n];
