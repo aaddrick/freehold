@@ -4,8 +4,10 @@
 //
 //   node scripts/release.mjs plan            JSON on stdout: { release, reason, version, tag, sha, issues, notes }
 //   node scripts/release.mjs announce vX.Y.Z  comment on each issue the release closed, once
+//   node scripts/release.mjs trust           in Actions: check npm trusts this run to publish, before publishing
 //
-// It reads the git history of the current folder and asks GitHub through `gh`.
+// plan and announce read the git history of the current folder and ask GitHub
+// through `gh`.
 import { execFileSync } from "node:child_process";
 
 const PACKAGE = "@aaddrick/freehold";
@@ -124,6 +126,49 @@ function announce(tag) {
   }
 }
 
+const TRUST_HOW = `set it up on npmjs.com (${PACKAGE}, Settings, Trusted publishing, GitHub Actions: aaddrick / freehold / release.yml) or with \`npm trust github ${PACKAGE} --file release.yml --repo aaddrick/freehold --allow-publish\`; see docs/releasing.md`;
+
+/**
+ * Does npm trust this Actions run to publish PACKAGE? Makes the same token
+ * exchange `npm publish` makes. npm quietly falls back to no credentials when
+ * the exchange fails and then reports a 404, so ask first and say why.
+ * Returns a one-line reason when it doesn't.
+ */
+async function trustProblem() {
+  const registry = process.env.npm_config_registry || process.env.NPM_CONFIG_REGISTRY || "https://registry.npmjs.org/";
+  const { ACTIONS_ID_TOKEN_REQUEST_URL: url, ACTIONS_ID_TOKEN_REQUEST_TOKEN: requestToken } = process.env;
+  if (!url || !requestToken) return "no GitHub identity token to show npm for trusted publishing: the job needs the `id-token: write` permission";
+  const answer = async (res) => {
+    const text = await res.text().catch(() => "");
+    let message;
+    try {
+      message = JSON.parse(text).message;
+    } catch {}
+    return `${res.status}${message || text ? `: ${String(message || text).replace(/\s+/g, " ").trim().slice(0, 300)}` : ""}`;
+  };
+  let idToken;
+  try {
+    const u = new URL(url);
+    u.searchParams.set("audience", `npm:${new URL(registry).hostname}`);
+    const res = await fetch(u, { headers: { Accept: "application/json", Authorization: `Bearer ${requestToken}` } });
+    if (!res.ok) return `GitHub wouldn't hand out an identity token for trusted publishing (${await answer(res)})`;
+    idToken = (await res.json()).value;
+  } catch (err) {
+    return `couldn't get a GitHub identity token for trusted publishing: ${err.message}`;
+  }
+  if (!idToken) return "GitHub's identity token answer had no token in it";
+  const exchange = new URL(`/-/npm/v1/oidc/token/exchange/package/${PACKAGE.replace("/", "%2f")}`, registry);
+  let res;
+  try {
+    res = await fetch(exchange, { method: "POST", headers: { Accept: "application/json", Authorization: `Bearer ${idToken}` } });
+  } catch (err) {
+    return `couldn't reach ${exchange.host} to check trusted publishing: ${err.message}`;
+  }
+  if (!res.ok) return `npm doesn't trust this run to publish ${PACKAGE}: trusted publishing isn't in place (npm answered ${await answer(res)}). To fix it, ${TRUST_HOW}`;
+  const body = await res.json().catch(() => ({}));
+  if (!body.token) return `npm accepted the trusted publishing exchange for ${PACKAGE} but sent no token back`;
+}
+
 const [cmd, arg] = process.argv.slice(2);
 if (cmd === "plan") {
   const p = plan();
@@ -135,7 +180,14 @@ if (cmd === "plan") {
     process.exit(1);
   }
 } else if (cmd === "announce" && arg) announce(arg);
-else {
-  process.stderr.write("usage: release.mjs plan | announce vX.Y.Z\n");
+else if (cmd === "trust") {
+  const problem = await trustProblem();
+  if (problem) {
+    process.stderr.write(`${problem}\n`);
+    process.exit(1);
+  }
+  process.stdout.write(`npm trusts this run to publish ${PACKAGE}\n`);
+} else {
+  process.stderr.write("usage: release.mjs plan | announce vX.Y.Z | trust\n");
   process.exit(2);
 }

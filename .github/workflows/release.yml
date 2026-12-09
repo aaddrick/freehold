@@ -68,6 +68,14 @@ jobs:
             echo "@aaddrick/freehold@$VERSION is already on npm"
             exit 0
           fi
+          # npm publish falls back to no credentials when npm doesn't trust
+          # this run, and then fails with a 404. Ask npm first and say why.
+          if ! problem=$(node scripts/release.mjs trust 2>&1); then
+            echo "::error::$problem"
+            echo "$problem" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          echo "$problem"
           npm install -g npm@latest
           npm ci
           npm version "$VERSION" --no-git-tag-version --allow-same-version
