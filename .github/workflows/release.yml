@@ -42,11 +42,22 @@ jobs:
       - name: Plan
         id: plan
         run: |
+          # Keep the plan even when the run is held back, so the reason is
+          # recorded below; the held-back exit code fails the run at the end.
+          set +e
           node scripts/release.mjs plan > plan.json
+          plan_code=$?
+          set -e
           cat plan.json
           jq -r '"release=\(.release)", "version=\(.version // "")", "tag=\(.tag // "")", "sha=\(.sha)"' plan.json >> "$GITHUB_OUTPUT"
           jq -r '.notes // ""' plan.json > notes.md
           echo "$(jq -r .reason plan.json)" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$plan_code" != 0 ]; then
+            echo "::error::no release: $(jq -r .reason plan.json)"
+            echo "held=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "held=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Publish to npm
         if: steps.plan.outputs.release == 'true'
@@ -93,3 +104,10 @@ jobs:
         run: |
           git fetch --tags --force
           node scripts/release.mjs announce "$TAG"
+
+      # Last, so everything else has run or been skipped: a run that was held
+      # back is not a clean pass. The Actions page then shows it red without
+      # anyone opening the run.
+      - name: Held back
+        if: steps.plan.outputs.held == 'true'
+        run: exit 1

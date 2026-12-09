@@ -93,8 +93,9 @@ function plan() {
   const from = lastTag(sha);
   const changes = commits(from, sha);
   if (from && changes.length === 0) return { release: false, reason: `no changes since ${from}`, sha };
+  // Held back: there was something to release, but CI hasn't said it's good.
   const problem = ciProblem(sha);
-  if (problem) return { release: false, reason: problem, sha };
+  if (problem) return { release: false, blocked: true, reason: problem, sha };
   const numbers = [...new Set(changes.flatMap((c) => c.issues))].sort((a, b) => a - b);
   const issues = numbers.map(issue);
   const version = bump(from, issues);
@@ -124,8 +125,16 @@ function announce(tag) {
 }
 
 const [cmd, arg] = process.argv.slice(2);
-if (cmd === "plan") process.stdout.write(JSON.stringify(plan(), null, 2) + "\n");
-else if (cmd === "announce" && arg) announce(arg);
+if (cmd === "plan") {
+  const p = plan();
+  process.stdout.write(JSON.stringify(p, null, 2) + "\n");
+  // Being held back isn't a clean pass, so don't report one: fail the run.
+  // Having nothing to release is not being held back, so that still passes.
+  if (p.blocked) {
+    process.stderr.write(`no release: ${p.reason}\n`);
+    process.exit(1);
+  }
+} else if (cmd === "announce" && arg) announce(arg);
 else {
   process.stderr.write("usage: release.mjs plan | announce vX.Y.Z\n");
   process.exit(2);

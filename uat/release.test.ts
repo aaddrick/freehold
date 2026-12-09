@@ -71,9 +71,9 @@ class Repo {
     return { code: r.status ?? 1, stdout: r.stdout, stderr: r.stderr };
   }
 
-  plan(): any {
+  plan(code = 0): any {
     const r = this.run(["plan"]);
-    assert.equal(r.code, 0, r.stderr);
+    assert.equal(r.code, code, r.stderr);
     return JSON.parse(r.stdout);
   }
 }
@@ -108,10 +108,32 @@ test("releases: nothing is released from a main whose CI hasn't passed", { timeo
   for (const state of ["failure", "in_progress", undefined] as const) {
     if (state) repo.ci(state);
     else repo.data.runs = {};
-    const p = repo.plan();
+    const p = repo.plan(1);
     assert.equal(p.release, false, `CI ${state ?? "never ran"}`);
     assert.match(p.reason, /CI/);
   }
+});
+
+test("releases: a run held back by CI says so and doesn't pass as a clean run", { timeout: 60_000 }, () => {
+  const repo = new Repo();
+  repo.commit("Start");
+  repo.tag("v0.1.0");
+  repo.issue(7, "A bug", ["bug"]);
+  repo.commit("CLI: something\n\nFixes #7");
+  for (const state of ["failure", "in_progress"] as const) {
+    repo.ci(state);
+    const r = repo.run(["plan"]);
+    assert.equal(r.code, 1, `CI ${state}: held back is not a clean pass`);
+    assert.match(r.stderr, /CI/);
+    assert.equal(JSON.parse(r.stdout).release, false);
+  }
+  // Nothing to release is not being held back, so it passes quietly.
+  const quiet = new Repo();
+  quiet.commit("Start");
+  quiet.tag("v0.1.0");
+  const q = quiet.run(["plan"]);
+  assert.equal(q.code, 0, q.stderr);
+  assert.equal(JSON.parse(q.stdout).release, false);
 });
 
 test("releases: the version bump follows the labels of the issues the release closes", { timeout: 60_000 }, () => {
