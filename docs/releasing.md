@@ -69,6 +69,14 @@ doesn't, the run fails there, with npm's answer and how to set up the trust on
 its summary and in the `::error` annotation. Without that check `npm publish`
 would carry on with no credentials and fail with a 404.
 
+After publishing, the workflow installs the new version from npm and checks
+that `freehold --version` prints it, before it tags, releases and announces.
+npm can take a few minutes before a new version installs, so the check keeps
+trying for up to 10 minutes, asking npm for fresh package metadata each time,
+and logs npm's answer for every attempt that fails. If the version still
+can't be installed, or doesn't run, the run fails with the reason on its
+summary and in the `::error` annotation; run it again to finish the release.
+
 Trusted publishing can only be set up for a package that already exists, so
 0.1.0 was published by hand with 2FA, and the Release workflow then tagged and
 announced it. If the trust is ever lost, set it up again on npmjs.com
