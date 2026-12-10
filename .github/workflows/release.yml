@@ -20,7 +20,7 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: write # tags and GitHub releases
       issues: write # "Released in" comments
@@ -86,12 +86,15 @@ jobs:
         env:
           VERSION: ${{ steps.plan.outputs.version }}
         run: |
-          for i in $(seq 1 20); do
-            if npm install -g "@aaddrick/freehold@$VERSION" --no-audit --no-fund >/dev/null 2>&1; then break; fi
-            echo "not installable yet, waiting"; sleep 15
-          done
-          test "$(freehold --version)" = "$VERSION"
-          freehold --help >/dev/null
+          # npm can take minutes before a new version installs: this keeps
+          # trying for up to 10, saying why each attempt failed.
+          set -o pipefail
+          if ! node scripts/release.mjs installed "$VERSION" 2>&1 | tee install.log; then
+            problem=$(tail -n 1 install.log)
+            echo "::error::$problem"
+            echo "$problem" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
 
       - name: Tag and create the GitHub release
         if: steps.plan.outputs.release == 'true'
